@@ -1,6 +1,8 @@
 # LiteCut 交接文档（2026-12-19，换会话用）
 
 > **22:30 更新（真机验收后）**：版本仍是 `v0.9.0`。修复 I-115（选择跟随目标轨）、I-116（Timeline.StatusMessage 订阅）、I-117（轨道显示序归一化）后全量 **112/112**；最终产物更新为绿色包 99,427,946 B（SHA256 `df5bb4a5…3854`）/ 安装程序 69,706,403 B（SHA256 `6a4af9b2…9f9e`）；冷启动 1229/930/855 ms（max 1229），空闲 WS 168.3 / Private 129.3 MB。已安装到 `C:\Users\Administrator\Desktop\新建文件夹` 并验证安装文件/快捷方式/卸载项/启动；A7 全项与 A6 出点/入点真机通过；Q 仅边界；W/E/Roll/Slip/Slide/Gap/Speed/T15 未真机完成。已停止键鼠自动化（焦点丢失曾按键入用户输入法）。GitHub：用户确认仓库名 `LiteCut`、公开；**已推送公开仓库 https://github.com/playfox2025/LiteCut （main 与 tag `v0.9.0` = `2a455ec`）**。
+
+> **22:45 补充（I-104 已解决）**：用户授权后清 Explorer 图标缓存（iconcache_*.db 15 个 + IconCache.db）并重启 explorer；真实资源管理器「大图标」「超大图标」视图下 LiteCut.exe 均显示新图标（证据 .out\evidence\alpha40-icon-large-icons.png、lpha40-icon-extra-large-icons.png），悬停提示文件版本 0.9.0.0 / 214 KB。I-104 关闭，无需改代码。
 ## 一句话
 按 docs\SPEC.md v0.1 用 C# / .NET 10 / WPF 重写的轻量 PR 风格剪辑软件 LiteCut；所有解码/编码/滤镜调用外部 ffmpeg 可执行文件（随包自带 GPLv3 构建）。**当前版本 `v0.9.0`**（2026-12-19 晚；用户：正式版 v1.0.0 等手机版出来再发）：绿色包 `dist\LiteCut-v0.9.0-win-x64-green.zip`（99,427,068 B / 94.8 MB）与安装程序 `dist\LiteCut-v0.9.0-win-x64-setup.exe`（69,702,089 B / 66.5 MB，未在本机安装/卸载验证），SHA256 见 `dist\SHA256SUMS.txt`。冷启动 1116/855/877 ms（最大 1116 ms），空闲 WorkingSet 164.2 MB / Private 128.4 MB。测试 **110/110**，构建 0 警告。
 

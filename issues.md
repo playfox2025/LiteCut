@@ -446,3 +446,7 @@
 - 追加修复后最终构建/测试/打包：`dotnet build LiteCut.slnx -c Release` 0 警告 0 错误；`dotnet run --project tests\LiteCut.Tests -c Release` **112/112 通过**（3.4 s）；`scripts\make-package.ps1` → 绿色包 `dist\LiteCut-v0.9.0-win-x64-green.zip` **99,427,946 B / 94.8 MB**（SHA256 `df5bb4a5b50ebc9393058fddd09084ecd8933fa2734ef5c6b0deea3da9243854`）；安装程序 `dist\LiteCut-v0.9.0-win-x64-setup.exe` **69,706,403 B / 66.5 MB**（SHA256 `6a4af9b23e226cc7a51fecaaf1c94e43d5283c5fe7cbea1dabffd4ae69ce9f9e`）；冷启动 **1229 / 930 / 855 ms（最大 1229）**；空闲 WorkingSet **168.3 MB** / Private **129.3 MB**；`dist\SHA256SUMS.txt` 已同步。已用该 setup 重装到 `Desktop\新建文件夹`（exit 0）。
 - I-104：仍未清 Explorer 图标缓存（清缓存/重启 Explorer 会动用户资源管理器，尚未获得明确授权；exe 资源取证见上）。
 - GitHub：用户 m05023 已确认仓库名 **LiteCut**、**公开**；待推送（见下一条）。
+## 2026-12-19 22:45 I-104 已解决：清 Explorer 图标缓存后大图标/超大图标均为新图标
+- 用户授权后操作：结束 explorer 进程 → 删除 `%LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_*.db`（清掉 15 个）与 `%LOCALAPPDATA%\IconCache.db` → 重启 explorer → 打开 `C:\Users\Administrator\Desktop\新建文件夹` → 查看→大图标（Ctrl+Shift+2）与查看→超大图标 截图。
+- 结果：LiteCut.exe 在「大图标」「超大图标」视图下都显示新设计（深色底 + 白色播放三角 + 右上角青→粉渐变角标），悬停提示「文件版本: 0.9.0.0、大小: 214 KB」。证据：`.out\evidence\alpha40-icon-large-icons.png`、`.out\evidence\alpha40-icon-extra-large-icons.png`。
+- 结论：exe 内嵌图标无误，I-104 的根因就是 Explorer 旧图标缓存；清缓存后解决，不需改代码。副作用：重启 Explorer 会关闭所有已打开的文件夹窗口（树上的资源管理器窗口）。
