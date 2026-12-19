@@ -203,3 +203,12 @@ dotnet run --project tests\LiteCut.Tests -c Release   # 全量测试
 - `pwsh -NoProfile -File scripts\make-package.ps1`：绿色包 `dist\LiteCut-v0.9.0-win-x64-green.zip` **99,427,068 B / 94.8 MB**（SHA256 `cfcadc78e99ed6f5a5d688433ce71b5653614aa65672750a775469b6f342400d`）；安装程序 `dist\LiteCut-v0.9.0-win-x64-setup.exe` **69,702,089 B / 66.5 MB**（SHA256 `d29e4ce7bfc7e27df543b02d86f017d3bb56ccc0896ae3b0b5302805df2ad683`，仍未在本机运行安装/卸载）；`dist\SHA256SUMS.txt`。冷启动墙钟 **1116 / 855 / 877 ms（最大 1116 ms）**；空闲 WorkingSet **164.2 MB** / Private **128.4 MB**。publish exe：FileVersion `0.9.0.0`、ProductVersion `v0.9.0`。
 - 真机手测步骤见 `docs\VERIFY.md` T18；本轮未人工逐项按键（诚实记录，见 T18 末尾）。
 - 证据/日志：`dist\` 产物与 `SHA256SUMS.txt`；测试输出；`.tmp\publish\LiteCut.exe`。
+
+### 22:30 用户授权后的真机验收（追加）
+
+- 用户 m05023 授权：仓库名 LiteCut、公开；安装测试装到 `C:\Users\Administrator\Desktop\新建文件夹`；其它测试可做。
+- 安装验证：setup `/S /D=...` exit 0（8.3s）；已装 exe 与 publish 哈希一致；桌面/开始菜单/卸载快捷方式、HKCU 卸载项与 App Paths 均符合预期；首次启动 1155 ms。
+- 真机 T18（t18 夹具）：A7 点轨道头 + Ctrl+9/Ctrl+0 + 选剪辑蓝条跟随、A6 出点/入点逐帧波纹修剪与边界夹取均实测通过；Q 仅验证了边界；W/E/Roll/Slip/Slide/空隙导航/Speed 提示与 T15 待复核项未真机完成（中断原因：自动化键盘焦点丢失，按键落入用户输入法；用户询问后已停止键鼠模拟）。
+- 期间修掉 3 个真机暴露的问题：I-115 选择不跟随目标轨；I-116 TimelineControl.StatusMessage 未订阅（轨道头等提示不显示）；I-117 旧工程轨道行序非 PR 叠放序（用户问「为什么V1在V2上边？」）。修复后全量 **112/112**（3.4s），构建 0 警告。
+- 最终产物（重打）：绿色包 99,427,946 B（94.8 MB，SHA256 `df5bb4a5b50ebc9393058fddd09084ecd8933fa2734ef5c6b0deea3da9243854`），安装程序 69,706,403 B（66.5 MB，SHA256 `6a4af9b23e226cc7a51fecaaf1c94e43d5283c5fe7cbea1dabffd4ae69ce9f9e`）；冷启动 1229/930/855 ms（max 1229），空闲 WS 168.3 MB / Private 129.3 MB；`dist\SHA256SUMS.txt` 同步，并已重装。
+- 仍未完成：T15/T18 剩余真机项、I-104 清缓存。

@@ -412,3 +412,37 @@
 - 发布状态（诚实记录）：`git init -b main` 已执行，本地首次提交 + annotated tag `v0.9.0`（仓库未上传 GitHub）；干净克隆预演通过（`git clone` → 按 BUILD.md 补 `tools\ffmpeg\ffmpeg.exe` → `dotnet build` 0 警告 0 错误 → 全量 **110/110**，3.5 s）。`tools\ffmpeg\ffmpeg.exe`（约 99 MB）不进 git（`.gitignore` 排除），`COPYING.GPLv3`/`NOTICE-FFMPEG.txt` 已入库。**未做**：安装/卸载在本机实跑、T15/T18 人工逐项手测、上传（等用户确认仓库名与公开/私有）。当前交付物在 `dist\`：`LiteCut-v0.9.0-win-x64-green.zip`、`LiteCut-v0.9.0-win-x64-setup.exe`、`SHA256SUMS.txt`。
 - 证据/命令：全量测试 `dotnet run --project tests\LiteCut.Tests -c Release` → **110/110 通过**（3.6 s）；构建 `dotnet build LiteCut.slnx -c Release` → 0 警告 0 错误；最终打包 `pwsh -NoProfile -File scripts\make-package.ps1`：冷启动 1116 / 855 / 877 ms（最大 1116 ms）、空闲 WorkingSet 164.2 MB / Private 128.4 MB。
 - 产物 SHA256：绿色包 `cfcadc78e99ed6f5a5d688433ce71b5653614aa65672750a775469b6f342400d`（99,427,068 B / 94.8 MB）；安装程序 `d29e4ce7bfc7e27df543b02d86f017d3bb56ccc0896ae3b0b5302805df2ad683`（69,702,089 B / 66.5 MB）。publish exe：FileVersion `0.9.0.0`、ProductVersion `v0.9.0`。
+
+## 2026-12-19 22:30 用户授权后的真机验收（v0.9.0）
+
+> 用户 m05023：「仓库名就软件名行不？公开的。测试安装你在 C:\Users\Administrator\Desktop\新建文件夹 装一下就行。其他的测试你可以做了」。以下为已做项目与诚实状态；I-114 由「待做」更新为「部分完成」。
+
+| 编号 | 问题 | 状态 | 修复/证据 |
+|---|---|---|---|
+| I-115 | 选时间轴剪辑时轨道目标（蓝竖条）不跟随 | 已修（真机已验） | 用户 m05252「为什么我选V1的素材，在V2的那个蓝条没有移下来啊」。`EditSession.SyncTargetsToSelection()` 接入 `SelectOnly/AddToSelection/ToggleSelection/SetSelection`：按被选剪辑所在轨同步 `TargetVideo/TargetAudio`（不写撤销步、不标脏；清空选择/撤销恢复不动目标）；`PrModelTests` 相应更新 + 新增 1 条；全量 **112/112**。真机：点 V1 A.mp4 蓝条下移到 V1（`.tmp\alpha40-verify\d2-select-v1-clip-target-follows.png`）。 |
+| I-116 | 时间轴控件 `StatusMessage` 未被订阅，状态栏收不到 | 已修（真机已验） | `TimelineControl.StatusMessage` 原先只有事件没有订阅者：点轨道头「目标轨：Vx」、M/V、删轨/加轨、插入粘贴、Roll 等提示全部丢失。`MainWindow` 构造函数追加 `Timeline.StatusMessage += (_, msg) => StatusText.Text = msg;`。真机：点 V1 → 状态栏「目标轨：V1」；Ctrl+9 →「目标轨：V2」；Ctrl+0 →「目标轨：A2」。 |
+| I-117 | 手写/旧工程 `tracks` 行序非 PR 叠放序时 V1 显示在 V2 之上 | 已修（真机已验） | 用户 m05130「为什么V1在V2上边？」。`CreateNew`/`CreateTrack` 生成顺序本来正确（视频降序在前、音频升序在后），但 `ProjectModels.Normalize()` 不重排、`TimelineControl` 按文件顺序绘制。修复：`Normalize()` 末尾按 PR 序重排 `Tracks`；`PrModelTests` 新增 1 条。真机重开旧 `t18.lcproj` → V2 在上（`b1-normalized-order.png`）。 |
+
+**真机验证记录（v0.9.0 安装副本，用户授权）**
+- 安装：`dist\LiteCut-v0.9.0-win-x64-setup.exe /S /D=C:\Users\Administrator\Desktop\新建文件夹` exit 0（8.3 s）；安装目录 `LiteCut.exe` 与 `publish\LiteCut.exe` SHA256 相同；快捷方式（桌面、开始菜单、卸载）存在；注册表卸载项 `DisplayName=LiteCut v0.9.0`、`DisplayVersion=v0.9.0`、`InstallLocation=...\新建文件夹`、`UninstallString=...\Uninstall.exe`，`HKCU\Software\LiteCut InstallDir`，`App Paths\LiteCut.exe`。首次启动标题「LiteCut — 未命名」，约 1155 ms；`Config\` 自动生成并带 preferences、cache、logs、proxies（旧 %LOCALAPPDATA% 数据迁移）。
+- 真机 T18（已装副本，`.tmp\alpha40-verify\t18.lcproj`，V1 三段 A/B/C 各 1 s、V2、A1 D.mp3）：
+
+| 项 | 结果 | 实测证据 |
+|---|---|---|
+| 安装/快捷方式/卸载项/启动 | 通过 | 见上 |
+| A7 点轨道头/Ctrl+9/Ctrl+0 | 通过 | 蓝条与状态栏（I-116）；Ctrl+9 V1→V2→V1、Ctrl+0 A1→A2；选中 V1 剪辑蓝条自动跟到 V1（I-115） |
+| A6 出点 `Ctrl+←`×8 | 通过 | V1 A 0..1,000,000 → dur/End 733,336（8×33,333 取整），B start 1,000,000→733,336，C 2,000,000→1,733,336；V2、A1 不动；状态「出点波纹修剪 -1 帧」；`e1-a6-shorten8.png` |
+| A6 出点 `Ctrl+→` / `Ctrl+Shift+→` / 上限 | 通过 | 1 帧 → 766,669；+5 帧；连按至素材尾夹在 A dur 2,000,000、B start 2,000,000、C start 3,000,000，超限状态「已到修剪边界，无法再修剪」；`e4-a6-clamp.png` |
+| A6 入点 `Ctrl+Alt+Shift+→/←` | 通过 | +1 帧：A dur 1,966,667、SourceIn 33,333、下游 B/C 各左移 33,333（`e5-a6-inpoint.png`）；`←` 复原为 dur 2,000,000/src 0；再按 `←` 提示边界（SourceIn=0 不能更早） |
+| A5 Q | 部分验证 | 播放头 3.0 s 按 Q 报「已到修剪边界」（A1 的 mp3 素材 2.2 s 已到素材尾、V1 B 的 End 正好等于播放头）；**裁剪生效场景未真机验证** |
+| A5 W / E | 未真机验证 | 自动化覆盖；准备在 2.4667 s 按 Q/W 时焦点丢失（见下），未继续 |
+| A3 Alt+拖交界 Roll | 未真机验证 | 自动化覆盖 |
+| A4 Slip / Slide | 未真机验证 | 自动化覆盖 |
+| A9 空隙导航 | 未真机验证 | 自动化覆盖 |
+| A10 Speed 提示 | 未真机验证 | 自动化覆盖 |
+| T15 待复核项 | 未复核 | 预览手柄连续操作、文字属性逐项、多层 z 序/不透明度、导出、播放中带文字预览等 |
+
+- 真机测试中断原因：GUI 自动化发送的键盘事件最后几次未落到 LiteCut（`focus` 返回 `ok=False`，前台是别的窗口），按键进了用户输入法/输入框；用户 m05405 询问「为什么你在敲输入法？」后**立即停止全部模拟键盘/鼠标**。因此 T18 剩余项未完成，后续需用户手动按 VERIFY T18 逐条复核（或由用户在场授权后继续）。
+- 追加修复后最终构建/测试/打包：`dotnet build LiteCut.slnx -c Release` 0 警告 0 错误；`dotnet run --project tests\LiteCut.Tests -c Release` **112/112 通过**（3.4 s）；`scripts\make-package.ps1` → 绿色包 `dist\LiteCut-v0.9.0-win-x64-green.zip` **99,427,946 B / 94.8 MB**（SHA256 `df5bb4a5b50ebc9393058fddd09084ecd8933fa2734ef5c6b0deea3da9243854`）；安装程序 `dist\LiteCut-v0.9.0-win-x64-setup.exe` **69,706,403 B / 66.5 MB**（SHA256 `6a4af9b23e226cc7a51fecaaf1c94e43d5283c5fe7cbea1dabffd4ae69ce9f9e`）；冷启动 **1229 / 930 / 855 ms（最大 1229）**；空闲 WorkingSet **168.3 MB** / Private **129.3 MB**；`dist\SHA256SUMS.txt` 已同步。已用该 setup 重装到 `Desktop\新建文件夹`（exit 0）。
+- I-104：仍未清 Explorer 图标缓存（清缓存/重启 Explorer 会动用户资源管理器，尚未获得明确授权；exe 资源取证见上）。
+- GitHub：用户 m05023 已确认仓库名 **LiteCut**、**公开**；待推送（见下一条）。

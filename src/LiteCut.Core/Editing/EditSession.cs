@@ -107,18 +107,21 @@ public sealed class EditSession
     {
         _selected.Clear();
         _selected.Add(clip);
+        SyncTargetsToSelection();
         SelectionChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void AddToSelection(ClipRef clip)
     {
         if (!_selected.Contains(clip)) _selected.Add(clip);
+        SyncTargetsToSelection();
         SelectionChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void ToggleSelection(ClipRef clip)
     {
         if (!_selected.Remove(clip)) _selected.Add(clip);
+        SyncTargetsToSelection();
         SelectionChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -126,7 +129,24 @@ public sealed class EditSession
     {
         _selected.Clear();
         _selected.AddRange(clips.Distinct());
+        SyncTargetsToSelection();
         SelectionChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// 点选剪辑时，把该剪辑所属类型的目标轨切到它所在的轨道（界面上蓝色目标条跟随选择）。
+    /// 只改目标轨，不单独产生撤销步；随后对这个剪辑做插入粘贴 / Q / W / E 时自然作用于它所在的轨道。
+    /// 选择清空或撤销恢复时不清目标（保持上一个有效目标）。
+    /// </summary>
+    private void SyncTargetsToSelection()
+    {
+        if (_selected.Count == 0) return;
+        var last = _selected[^1];
+        var track = Document.Tracks.FirstOrDefault(t => t.Id == last.TrackId)
+                    ?? Document.Tracks.FirstOrDefault(t => t.Clips.Any(c => c.Id == last.ClipId));
+        if (track is null) return;
+        if (track.Kind == TrackKind.Video) Document.Timeline.TargetVideo = track.Index;
+        else Document.Timeline.TargetAudio = track.Index;
     }
 
     public void ClearSelection()

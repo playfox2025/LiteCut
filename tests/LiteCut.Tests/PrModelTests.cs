@@ -55,8 +55,11 @@ public static class PrModelTests
             Check.Equal(2, s.Document.Timeline.TargetVideo, "TargetVideo=2");
             Check.Equal(v2.Id, s.TargetTrack(TrackKind.Video)!.Id, "TargetTrack 指向 V2");
 
+            // 点选 V1 上的剪辑后，目标轨（蓝色目标条）跟到 V1（用户反馈：选 V1 素材蓝条应移下来）
             s.SelectOnly(new ClipRef(origin.Id, v1.Id));
+            Check.Equal(1, s.Document.Timeline.TargetVideo, "选中 V1 剪辑 → 目标轨跟随到 V1");
             s.CopySelection();
+            Check.True(s.SetTarget(TrackKind.Video, 2), "再切到 V2");
             s.PasteAt(20_000_000, insert: true);
             var inserted = v2.Clips.FirstOrDefault();
             Check.True(inserted is not null, "插入粘贴落到 V2");
@@ -64,10 +67,32 @@ public static class PrModelTests
             Check.Equal(2, v1.Clips.Count, "V1 未被再写入");
 
             s.Undo();
-            Check.Equal(2, s.Document.Timeline.TargetVideo, "切目标轨可撤销前状态");
+            Check.Equal(2, s.Document.Timeline.TargetVideo, "撤销粘贴后目标仍是 V2");
             s.Undo();
-            Check.Equal(1, s.Document.Timeline.TargetVideo, "撤销切目标轨");
+            Check.Equal(1, s.Document.Timeline.TargetVideo, "撤销再次切目标轨（回到跟随选择后的 V1）");
             Check.True(s.SetTarget(TrackKind.Video, 99) == false, "不存在的轨道拒绝");
+        });
+
+        TestRunner.Add("pr: A7 目标轨跟随选择（V1/V2 视频与 A1 音频），清空选择不改目标", () =>
+        {
+            var (s, asset, v1, v2, a1, _) = Setup();
+            var c1 = MakeClip(asset, 0, 1_000_000, 0, ClipKind.Video); c1.Name = "v1clip";
+            var c2 = MakeClip(asset, 0, 1_000_000, 0, ClipKind.Video); c2.Name = "v2clip";
+            var au = MakeClip(asset, 0, 1_000_000, 0, ClipKind.Audio); au.Name = "auclip";
+            s.AddClip(v2.Id, c2);
+            s.AddClip(a1.Id, au);
+            Check.Equal(2, s.Document.Timeline.TargetVideo, "放入 V2 剪辑后视频目标 V2");
+            Check.Equal(1, s.Document.Timeline.TargetAudio, "放入 A1 音频后音频目标 A1");
+            s.AddClip(v1.Id, c1);
+            Check.Equal(1, s.Document.Timeline.TargetVideo, "选中 V1 剪辑后视频目标回到 V1");
+            s.SelectOnly(new ClipRef(c2.Id, v2.Id));
+            Check.Equal(2, s.Document.Timeline.TargetVideo, "选中 V2 剪辑 → 目标 V2");
+            s.ToggleSelection(new ClipRef(au.Id, a1.Id));
+            Check.Equal(2, s.Document.Timeline.TargetVideo, "加选音频不影响视频目标");
+            Check.Equal(1, s.Document.Timeline.TargetAudio, "加选音频 → 音频目标 A1");
+            s.ClearSelection();
+            Check.Equal(2, s.Document.Timeline.TargetVideo, "清空选择不清目标");
+            Check.Equal(1, s.Document.Timeline.TargetAudio, "清空选择不清音频目标");
         });
 
         TestRunner.Add("pr: A7 删除目标轨后目标回退，音频目标独立", () =>
@@ -88,6 +113,8 @@ public static class PrModelTests
             audio.Name = "A";
             s.AddClip(a1b.Id, audio);
             s.SelectOnly(new ClipRef(audio.Id, a1.Id));
+            Check.Equal(1, s.Document.Timeline.TargetAudio, "选中 A1 剪辑后音频目标跟随到 A1");
+            s.SetTarget(TrackKind.Audio, 2); // 再手动点目标轨 A2，插入粘贴才落 A2
             s.CopySelection();
             s.PasteAt(5_000_000, insert: true);
             Check.Equal(1, a1b.Clips.Count, "音频插入不落 A1");
@@ -434,6 +461,27 @@ public static class PrModelTests
             c2.Speed = 1.0;
             var plan3 = ExportPlanner.Build(doc2, es);
             Check.False(plan3.Warnings.Any(w => w.StartsWith("speed-not-rendered")), "Speed=1 无该警告");
+        });
+
+        // ---------------- 轨道显示顺序（PR 叠放序） ----------------
+        TestRunner.Add("model: Normalize 按 PR 叠放序排列轨道（V 降序在前、A 升序在后）", () =>
+        {
+            var doc = ProjectDocument.CreateNew("Order");
+            Check.Equal("V2,V1,A1,A2", string.Join(",", doc.Tracks.Select(t => t.Id)), "新工程默认 V2 在 V1 上");
+            // 模拟手写/旧工程：轨道按 V1,V2,A1,A2 升序写回，Normalize 应纠正为 PR 顺序
+            doc.Tracks.Sort((a, b) => string.CompareOrdinal(a.Id, b.Id));
+            Check.Equal("A1,A2,V1,V2", string.Join(",", doc.Tracks.Select(t => t.Id)), "乱序准备");
+            doc.Normalize();
+            Check.Equal("V2,V1,A1,A2", string.Join(",", doc.Tracks.Select(t => t.Id)), "Normalize 后 V2 在 V1 上、A1 在 A2 上");
+            doc.Tracks.Reverse();
+            doc.Normalize();
+            Check.Equal("V2,V1,A1,A2", string.Join(",", doc.Tracks.Select(t => t.Id)), "反向乱序同样归一");
+            // 加轨仍插在视频组最上：V3,V2,V1,...
+            var s = new EditSession(doc);
+            s.CreateTrack(TrackKind.Video);
+            Check.Equal("V3,V2,V1,A1,A2", string.Join(",", doc.Tracks.Select(t => t.Id)), "V+ 新轨在视频组最上");
+            doc.Normalize();
+            Check.Equal("V3,V2,V1,A1,A2", string.Join(",", doc.Tracks.Select(t => t.Id)), "归一化后顺序稳定");
         });
     }
 }

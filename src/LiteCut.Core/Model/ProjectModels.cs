@@ -242,6 +242,16 @@ public sealed class ProjectDocument
 
         if (Timeline.TargetVideo < 1) Timeline.TargetVideo = 1;
         if (Timeline.TargetAudio < 1) Timeline.TargetAudio = 1;
+
+        // 时间轴显示顺序对齐 PR：视频轨编号大的在上（V8..V1），音频轨编号小的在上（A1..A8）。
+        // 手写或旧工程文件的轨道顺序可能不一致，这里统一按 PR 叠放序排列。
+        var ordered = Tracks.Where(t => t.Kind == TrackKind.Video).OrderByDescending(t => t.Index)
+            .Concat(Tracks.Where(t => t.Kind == TrackKind.Audio).OrderBy(t => t.Index)).ToList();
+        if (ordered.Count == Tracks.Count)
+        {
+            Tracks.Clear();
+            Tracks.AddRange(ordered);
+        }
     }
 }
 

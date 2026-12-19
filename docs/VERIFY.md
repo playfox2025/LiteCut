@@ -371,3 +371,20 @@ T15 真机已验（2026-12-16，用户授权自动操作与截图；程序取 `.
 - T15 待复核项（预览手柄连续操作、播放中带文字预览等）本轮未逐项人工复核。
 - I-104 图标缓存未清（需用户授权）；I-103 英文皮肤名已修复并有测试，但英文界面真机截图未重拍。
 - 安装/卸载未在本机运行；T18 键鼠手测未人工逐条按过（见 HANDOFF 与 issues I-114）。已做：本地 `git init -b main`、首次提交、annotated tag `v0.9.0`；干净克隆预演通过（克隆 → 按 BUILD.md 补 `tools\ffmpeg\ffmpeg.exe` → build 0 警告 → 110/110 通过 3.5s）。上传 GitHub 待用户确认仓库名/公开私有。
+
+### T18 真机记录（2026-12-19 22:30 追加；用户已授权安装到 `C:\Users\Administrator\Desktop\新建文件夹` 并做其他测试）
+
+> 上方「未做/限制」是当日下午发布前的状态；以下是随后获得用户授权（m05023：「仓库名就软件名行不？公开的。测试安装你在C:\Users\Administrator\Desktop\新建文件夹 装一下就行。其他的测试你可以做了」）后的实际结果。
+
+- 安装：`dist\LiteCut-v0.9.0-win-x64-setup.exe /S /D=C:\Users\Administrator\Desktop\新建文件夹` → exit 0（8.3 s）。安装目录内 `LiteCut.exe` 与 `.tmp\publish\LiteCut.exe` SHA256 一致；桌面 `LiteCut.lnk`、开始菜单 `LiteCut\LiteCut.lnk` 与 `Uninstall.lnk` 存在；注册表卸载项有 `DisplayName=LiteCut v0.9.0`、`DisplayVersion=v0.9.0`、`Publisher=LiteCut`、`InstallLocation=...\新建文件夹`、`UninstallString="...\新建文件夹\Uninstall.exe"`、`DisplayIcon="...\LiteCut.exe,0"`；`HKCU\Software\LiteCut InstallDir`；`HKCU\...\App Paths\LiteCut.exe` = exe 路径。首次启动（无参）窗口标题「LiteCut — 未命名」约 1155 ms；`Config\` 自动生成 preferences/logs/cache/proxies。
+- 真机（已装副本打开 `.tmp\alpha40-verify\t18.lcproj`；V1=A/B/C 各 1 s（同一 clip 测试.mp4 各从 0 起）、A1=D.mp3、A2 空；正常化的显示序 V2→V1→A1→A2；粘贴测试后 V2 有 B.mp4 3–4 s）：
+  1. A7：点轨道头 V1/V2 → 蓝条移动、状态栏「目标轨：V1/V2」；`Ctrl+9` V1→V2→V1、`Ctrl+0` A1→A2→A1；选中 V1 的 A.mp4 → 蓝条与目标自动变为 V1（I-115）；曾在旧构建验证 `Ctrl+C` → `Ctrl+Shift+V` 插入粘贴到 V2（V2 出现 3–4 s 的 B.mp4），状态「已插入粘贴 1 条剪辑」，TimelineStats 5 段·4 s。
+  2. A6 出点：`Ctrl+←`×8 → A(0..733336)、B start 733336、C start 1733336（其余轨不动）；`Ctrl+→` → 766669；`Ctrl+Shift+→` → +5 帧；连按 `Ctrl+→`×40 → A dur 夹到 2,000,000（素材长度），B start 2,000,000、C start 3,000,000，超限后状态「已到修剪边界，无法再修剪」。
+  3. A6 入点：`Ctrl+Alt+Shift+→` → dur 1,966,667、SourceIn 33,333、B start 1,966,667、C 2,966,667（下游随动）；`Ctrl+Alt+Shift+←` → 复原 dur 2,000,000/sourceIn 0/B 2,000,000/C 3,000,000；再按 ← → 提示边界。
+  4. A5 Q（播放头 3.0 s）：状态「已到修剪边界，无法再修剪」，无变化（V1 B End=3.0 s 正好在播放头，A1 D 的素材 2.2 s 已到素材尾）→ 仅验证边界，**裁剪生效场景未验**。
+  5. W / E / Roll / Slip / Slide / 空隙导航 / Speed 提示：**未真机验证**（仅自动化 112/112 与代码走查）。
+  6. T15 待复核项：**未复核**（预览手柄连续操作、文字面板逐项、导出、播放中带文字预览、导出临时目录清理等）。
+- 中断说明：22:27 前后自动化键盘焦点失灵（`focus ok=False`，前台窗口不是 LiteCut），模拟按键落入用户输入法/输入框；用户提示后已停止全部模拟键鼠，不再对已装实例做键盘操作。后续请按上方步骤 1–10 人工过一遍（尤其 3–8）。
+- 追加修复（I-115 选择跟随目标轨 / I-116 Timeline.StatusMessage 订阅 / I-117 轨道显示序归一化）后：构建 0 警告、测试 **112/112**（3.4 s）、重新打包：绿色包 99,427,946 B（SHA256 `df5bb4a5b50ebc9393058fddd09084ecd8933fa2734ef5c6b0deea3da9243854`）、安装程序 69,706,403 B（SHA256 `6a4af9b23e226cc7a51fecaaf1c94e43d5283c5fe7cbea1dabffd4ae69ce9f9e`）、冷启动 1229/930/855 ms（max 1229）、空闲 WS 168.3 / Private 129.3 MB；SHA256SUMS 已同步；已重装到同一目录。
+- I-104 图标缓存：仍未清（需用户明确授权再动 Explorer）。
+- GitHub：用户已确认 `LiteCut` 公开仓库；推送结果见仓库根/REPORT。

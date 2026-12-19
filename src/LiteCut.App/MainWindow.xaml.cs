@@ -103,6 +103,8 @@ public partial class MainWindow : Window
         // I-58：时间轴控件自己接住 FileDrop 并置 Handled，必须在构造时订阅它引发的事件，
         // 否则资源管理器拖入时间轴会被 OnDrop 吞掉（Window_Drop 收不到）。
         Timeline.FilesDropped += OnTimelineFilesDropped;
+        // 时间轴控件内部发出的提示（目标轨/增删轨/静音/插入/删除等）转到底部状态栏；缺了这行这些提示会被丢掉。
+        Timeline.StatusMessage += (_, msg) => StatusText.Text = msg;
         PreviewSurface.TransformCommitted += (_, _) =>
         {
             StatusText.Text = Loc["status.transform"];
