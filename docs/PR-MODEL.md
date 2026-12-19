@@ -408,7 +408,7 @@ public IDisposable BeginEdit(string label, bool coalesceWithPrevious = false)
 | A10 | `Speed` 字段预留 | `Clip.Speed = 1` | v0.3 变速不重写公式 |
 
 > **状态（v0.9.0，2026-12-19）：A1–A10 全部落地。** A8 / A1 / A2 在 v0.2.0 交付（I-66..I-68）；
-> 本版补齐剩余 7 项（I-106..I-112），全量测试 **110/110**，其中 `tests\LiteCut.Tests\PrModelTests.cs`
+> 本版补齐剩余 7 项（I-105..I-111），全量测试 **110/110**，其中 `tests\LiteCut.Tests\PrModelTests.cs`
 > 19 条专测 A7/A9/A6/A5/A3/A4/A10。实际接口与快捷键：
 >
 > | 项 | 落地接口（`src\LiteCut.Core\Editing\EditSession.cs`） | 快捷键 / 手势 |

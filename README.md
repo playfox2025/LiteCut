@@ -22,7 +22,7 @@
 | Alpha_v0.2.0 PR 风格 UI：工作区迁到 `I:\software\LiteCut`；时间轴右侧纵向滚动条 + 轨道区滚轮上下；横向滚动条改为像素口径并随缩放联动；预览中拖动画面/文字调位置、缩放、旋转，属性面板“变换”；`T` 新建文字 + PR 式文字属性（内容/字体/字号/粗斜体/行距/对齐/填充/描边/背景/阴影）+ 预览手柄 + 导出文字合成；Android 适配计划单独在 `I:\software\LiteCut-Android` | 已验（真机 2026-12-16）：79/79 测试通过（+6）、构建 0 警告；绿色包 94.8 MB + 安装程序 66.4 MB；详见 `issues.md` I-79..I-83、`docs\REPORT.md`、`docs\VERIFY.md` T15、`docs\PR-REFERENCE-Alpha_v0.2.0.md` |
 | Alpha_v0.2.1 体验反馈 14 条：轨道按类型计数 + PR 式垃圾桶删除 + 绿/红悬停提示 + 编号同步；预览代理预设增删改；6 套新配色皮肤 + 浅色柔化；繁体中文；导出“默认/素材规格”档；预览留白用面板底色 + 边缘/中线吸附；21:9 等非 16:9 素材自动适配序列；`,`/`.` 跳编辑点；打开语言/皮肤文件夹；图标核对为最新 | 已验（真机 2026-12-19）：87/87 测试通过（+8）、构建 0 警告；绿色包 94.8 MB + 安装程序 66.5 MB；详见 `issues.md` I-84..I-96、`docs\REPORT.md`、`docs\VERIFY.md` T16 |
 | Alpha_v0.2.1a 小版本：内置语言/皮肤单文件化到安装目录 lang\ / skins\（简繁相邻）；配置/日志/缓存/代理/临时收进 <安装目录>\Config 并从旧位置非破坏复制；工具栏垃圾桶换成 PR 线性图标；exe 图标核对最新；16px 图标加入资源 | 已验（真机 2026-12-19）：90/90 测试通过（+3）、构建 0 警告；绿色包 94.8 MB + 安装程序 66.5 MB；繁体包文件名 `zh-TC`；详见 issues.md I-97..I-103、docs\REPORT.md、docs\VERIFY.md T17 |
-| **v0.9.0**（正式版 v1.0.0 前的稳定版，2026-12-19）：PR 编辑手感阶段 B 全部落地——A7 轨道目标（点轨道头/左侧蓝条、`Ctrl+9`/`Ctrl+0`、插入粘贴落目标轨）、A9 空隙导航（`Shift+;`/`Ctrl+Shift+;` + 菜单）、A6 逐帧波纹修剪（`Ctrl+←/→`、`Ctrl+Alt+Shift+←/→`）、A5 Q/W/E、A3 Alt+拖交界 Roll、A10 Speed 字段预留（提示不渲染）、A4 Slip/Slide（`Ctrl+Alt+←/→`、`Alt+←/→`）；英文皮肤名（I-103）；MIT LICENSE + ffmpeg GPLv3 声明、BUILD.md、NuGet 清理、fixtures 迁 tests\fixtures；安装程序修复 | 已验（自动化 + 打包 2026-12-19）：**110/110** 测试通过（+19）、构建 0 警告；绿色包 94.8 MB + 安装程序 66.5 MB（SHA256 见 `dist\SHA256SUMS.txt`）；冷启动最大 1116 ms、WorkingSet 164.2 MB / Private 128.4 MB；详见 issues.md I-103..I-114、docs\REPORT.md、docs\VERIFY.md T18（真机键鼠手测留待人工） |
+| **v0.9.0**（正式版 v1.0.0 前的稳定版，2026-12-19）：PR 编辑手感阶段 B 全部落地——A7 轨道目标（点轨道头/左侧蓝条、`Ctrl+9`/`Ctrl+0`、插入粘贴落目标轨）、A9 空隙导航（`Shift+;`/`Ctrl+Shift+;` + 菜单）、A6 逐帧波纹修剪（`Ctrl+←/→` 出点、`Ctrl+Alt+←/→` 入点，`Shift` 为 5 帧）、A5 Q/W/E、A3 Alt+拖交界 Roll、A10 Speed 字段预留（提示不渲染）、A4 Slip/Slide（`Ctrl+Alt+←/→`、`Alt+←/→`）；英文皮肤名（I-103）；MIT LICENSE + ffmpeg GPLv3 声明、BUILD.md、NuGet 清理、fixtures 迁 tests\fixtures；安装程序修复 | 已验（自动化 + 打包 2026-12-19）：**110/110** 测试通过（+19）、构建 0 警告；绿色包 94.8 MB + 安装程序 66.5 MB（SHA256 见 `dist\SHA256SUMS.txt`）；冷启动最大 1116 ms、WorkingSet 164.2 MB / Private 128.4 MB；详见 issues.md I-103..I-114、docs\REPORT.md、docs\VERIFY.md T18（真机键鼠手测留待人工） |
 
 规格：`docs\SPEC.md`（v0.1 冻结）。验收步骤：`docs\VERIFY.md`。问题表：`issues.md`。
 
@@ -63,6 +63,7 @@ docs\SPEC.md            规格（冻结）
 docs\VERIFY.md          人工验收步骤
 docs\V1.0-PLAN.md       阶段 A/B/C 计划与状态
 BUILD.md                构建/测试/打包/发布说明
+CHANGELOG.md            版本更新日志（v0.1.0 → v0.9.0）
 LICENSE                 代码许可（MIT）；ffmpeg 许可见 THIRD-PARTY-NOTICES.md
 scripts\make-package.ps1
 ```
