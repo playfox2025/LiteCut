@@ -4,6 +4,8 @@
 
 > **22:45 补充（I-104 已解决）**：用户授权后清 Explorer 图标缓存（iconcache_*.db 15 个 + IconCache.db）并重启 explorer；真实资源管理器「大图标」「超大图标」视图下 LiteCut.exe 均显示新图标（证据 .out\evidence\alpha40-icon-large-icons.png、lpha40-icon-extra-large-icons.png），悬停提示文件版本 0.9.0.0 / 214 KB。I-104 关闭，无需改代码。
 
+> **22:44b 续补**：Roll（Alt+拖 V1 B/C 交界 +22px≈+199,996us）真机通过：B dur 1,199,998、C start 3,199,998 src 233,331 dur 633,297，尾部 3,833,295 不变；Q 真机通过（布局切 en-IE，playhead 2,633,307，B dur 566,691 src 633,307 end 2,566,691，C start 2,566,691，尾部 3,199,988）。未验余：Speed≠1 提示、T15、卸载。
+
 > **22:44 续测**：把 LiteCut 线程键盘布局临时切到 en-IE 后，裸字母快捷键生效：W「波纹修剪：下一编辑点到播放头」（C dur 233,301 截止到 3,233,301）、E「已扩展 1 段到播放头」（C 到 3,833,295）、Delete、空隙导航（Shift+; / Ctrl+Shift+; → 2:05 空隙点、再按「没有更多空隙」）、Slip ±1 帧（src 33,333→0）、Slide -1/+1 帧（A 1,966,667/复原、C start 2,966,667/复原，总时长不变）真机通过。未验：Q 正向、Alt+拖交界 Roll、Speed≠1 提示、T15、卸载。中文输入法布局下裸字母会被 IME 截走（I-118 待评估）。
 ## 一句话
 按 docs\SPEC.md v0.1 用 C# / .NET 10 / WPF 重写的轻量 PR 风格剪辑软件 LiteCut；所有解码/编码/滤镜调用外部 ffmpeg 可执行文件（随包自带 GPLv3 构建）。**当前版本 `v0.9.0`**（2026-12-19 晚；用户：正式版 v1.0.0 等手机版出来再发）：绿色包 `dist\LiteCut-v0.9.0-win-x64-green.zip`（99,427,068 B / 94.8 MB）与安装程序 `dist\LiteCut-v0.9.0-win-x64-setup.exe`（69,702,089 B / 66.5 MB，未在本机安装/卸载验证），SHA256 见 `dist\SHA256SUMS.txt`。冷启动 1116/855/877 ms（最大 1116 ms），空闲 WorkingSet 164.2 MB / Private 128.4 MB。测试 **110/110**，构建 0 警告。
