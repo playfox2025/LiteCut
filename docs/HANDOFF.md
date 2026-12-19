@@ -16,8 +16,8 @@
 - 阶段 A/C：I-103 英文皮肤名修复（SkinDefinition.NativeNameEn+DisplayName、skins JSON nameEn、SettingsWindow/状态栏按语言；CoreTests 断言）；I-104 图标取证（exe 内 7 帧含 128/256 PNG 新设计，属 Explorer 缓存，未清缓存）；NuGet.config 去掉 `.tmp\local-feed`；fixtures 迁 `tests\fixtures\`（`TestPaths.FixturesRoot`，不再依赖 `.tmp\fixtures`）；新增 `LICENSE`(MIT)、`THIRD-PARTY-NOTICES.md`、`BUILD.md`、`.gitignore`、`.gitattributes`、`dist\SHA256SUMS.txt`。
 - I-113 安装程序修复：`make-installer.ps1` 发布前删 `.tmp\publish\Config`、`installer.nsi` `File /r /x Config`（否则 setup 变 94.3 MB）；恢复 `installer.nsi` 的 UTF-8 BOM（否则 NSIS `Bad text encoding: installer.nsi:1`）。
 - 版本/产物：`AppInfo.Version="v0.9.0"`；App csproj `Version=0.9.0`、`AssemblyVersion/FileVersion=0.9.0.0`、`InformationalVersion=v0.9.0`；`make-package.ps1` / `make-installer.ps1` 默认 `v0.9.0`。publish exe FileVersion 0.9.0.0 / ProductVersion v0.9.0。最终 `make-package` 实测冷启动 1116/855/877 ms、空闲 164.2/128.4 MB；zip 99,427,068 B、setup 69,702,089 B。
-- 未做（见 issues I-114 / VERIFY T18 末尾）：T18 的键鼠真机手测未人工按过（只跑了自动化 + 打包）、T15 待复核项未逐项人工复核、安装/卸载未在本机运行、**git init/commit/tag 未执行**（等用户确认仓库名/公开私有后再上传）、干净克隆预演未做、I-104 清 Explorer 缓存需用户授权。
-- 下一步建议：用户在场时按 VERIFY T18 逐条按一遍（尤其 Q/W/E、Ctrl+←/→、Alt+拖交界、Alt+←/→、Shift+; 与菜单），有问题记 issues；确认后做安装/卸载验证、`git init -b main` + 首次提交 + `git tag v0.9.0`；上传前问用户仓库名/公开私有。
+- 未做（见 issues I-114 / VERIFY T18 末尾）：T18 的键鼠真机手测未人工按过（只跑了自动化 + 打包）、T15 待复核项未逐项人工复核、安装/卸载未在本机运行、上传 GitHub 未做（等用户确认仓库名/公开私有）、I-104 清 Explorer 缓存需用户授权。**已做**：本地 `git init -b main` + 首次提交 + annotated tag `v0.9.0`；干净克隆预演通过（克隆后按 BUILD.md 补 `tools\ffmpeg\ffmpeg.exe` → build 0 警告 → 110/110）。
+- 下一步建议：用户在场时按 VERIFY T18 逐条按一遍（尤其 Q/W/E、Ctrl+←/→、Alt+Shift+←/→、Alt+拖交界、Ctrl+Alt+←/→、Alt+←/→、Shift+; 与菜单），有问题记 issues；确认后做安装/卸载验证；上传 GitHub 前问用户仓库名/公开私有（本地提交与 tag `v0.9.0` 已就绪）。
 
 ## Alpha_v0.2.1a 变更摘要（2026-12-19，I-97..I-101；用户“不用全量测试”）
 - 内置包单文件化（I-97）：`lang\zh-CN.json / zh-TC.json / en-US.json`（csproj Content 从 Core 嵌入源复制，顺序 简→繁→英）与 `skins\*.json` 8 个（`src\LiteCut.App\skins\`，`schema=litecut.skin`，由 `.tmp\gen-skins` 反射生成）。`LanguageService`/`SkinService` 中与内置同 id 的文件覆盖内容但保持 `BuiltIn=true`、原序、显示名不带 `*`；其它外部包照旧追加；嵌入/代码内置保留兜底。
