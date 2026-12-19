@@ -1,6 +1,6 @@
 # LiteCut 交接文档（2026-12-19，换会话用）
 
-> **22:30 更新（真机验收后）**：版本仍是 `v0.9.0`。修复 I-115（选择跟随目标轨）、I-116（Timeline.StatusMessage 订阅）、I-117（轨道显示序归一化）后全量 **112/112**；最终产物更新为绿色包 99,427,946 B（SHA256 `df5bb4a5…3854`）/ 安装程序 69,706,403 B（SHA256 `6a4af9b2…9f9e`）；冷启动 1229/930/855 ms（max 1229），空闲 WS 168.3 / Private 129.3 MB。已安装到 `C:\Users\Administrator\Desktop\新建文件夹` 并验证安装文件/快捷方式/卸载项/启动；A7 全项与 A6 出点/入点真机通过；Q 仅边界；W/E/Roll/Slip/Slide/Gap/Speed/T15 未真机完成。已停止键鼠自动化（焦点丢失曾按键入用户输入法）。GitHub：用户确认仓库名 `LiteCut`、公开，待推送。
+> **22:30 更新（真机验收后）**：版本仍是 `v0.9.0`。修复 I-115（选择跟随目标轨）、I-116（Timeline.StatusMessage 订阅）、I-117（轨道显示序归一化）后全量 **112/112**；最终产物更新为绿色包 99,427,946 B（SHA256 `df5bb4a5…3854`）/ 安装程序 69,706,403 B（SHA256 `6a4af9b2…9f9e`）；冷启动 1229/930/855 ms（max 1229），空闲 WS 168.3 / Private 129.3 MB。已安装到 `C:\Users\Administrator\Desktop\新建文件夹` 并验证安装文件/快捷方式/卸载项/启动；A7 全项与 A6 出点/入点真机通过；Q 仅边界；W/E/Roll/Slip/Slide/Gap/Speed/T15 未真机完成。已停止键鼠自动化（焦点丢失曾按键入用户输入法）。GitHub：用户确认仓库名 `LiteCut`、公开；**已推送公开仓库 https://github.com/playfox2025/LiteCut （main 与 tag `v0.9.0` = `2a455ec`）**。
 ## 一句话
 按 docs\SPEC.md v0.1 用 C# / .NET 10 / WPF 重写的轻量 PR 风格剪辑软件 LiteCut；所有解码/编码/滤镜调用外部 ffmpeg 可执行文件（随包自带 GPLv3 构建）。**当前版本 `v0.9.0`**（2026-12-19 晚；用户：正式版 v1.0.0 等手机版出来再发）：绿色包 `dist\LiteCut-v0.9.0-win-x64-green.zip`（99,427,068 B / 94.8 MB）与安装程序 `dist\LiteCut-v0.9.0-win-x64-setup.exe`（69,702,089 B / 66.5 MB，未在本机安装/卸载验证），SHA256 见 `dist\SHA256SUMS.txt`。冷启动 1116/855/877 ms（最大 1116 ms），空闲 WorkingSet 164.2 MB / Private 128.4 MB。测试 **110/110**，构建 0 警告。
 
@@ -17,7 +17,7 @@
 - 阶段 A/C：I-103 英文皮肤名修复（SkinDefinition.NativeNameEn+DisplayName、skins JSON nameEn、SettingsWindow/状态栏按语言；CoreTests 断言）；I-104 图标取证（exe 内 7 帧含 128/256 PNG 新设计，属 Explorer 缓存，未清缓存）；NuGet.config 去掉 `.tmp\local-feed`；fixtures 迁 `tests\fixtures\`（`TestPaths.FixturesRoot`，不再依赖 `.tmp\fixtures`）；新增 `LICENSE`(MIT)、`THIRD-PARTY-NOTICES.md`、`BUILD.md`、`.gitignore`、`.gitattributes`、`dist\SHA256SUMS.txt`。
 - I-113 安装程序修复：`make-installer.ps1` 发布前删 `.tmp\publish\Config`、`installer.nsi` `File /r /x Config`（否则 setup 变 94.3 MB）；恢复 `installer.nsi` 的 UTF-8 BOM（否则 NSIS `Bad text encoding: installer.nsi:1`）。
 - 版本/产物：`AppInfo.Version="v0.9.0"`；App csproj `Version=0.9.0`、`AssemblyVersion/FileVersion=0.9.0.0`、`InformationalVersion=v0.9.0`；`make-package.ps1` / `make-installer.ps1` 默认 `v0.9.0`。publish exe FileVersion 0.9.0.0 / ProductVersion v0.9.0。最终 `make-package` 实测冷启动 1116/855/877 ms、空闲 164.2/128.4 MB；zip 99,427,068 B、setup 69,702,089 B。
-- 未做（见 issues I-114 / VERIFY T18 末尾）：T18 的键鼠真机手测未人工按过（只跑了自动化 + 打包）、T15 待复核项未逐项人工复核、安装/卸载未在本机运行、上传 GitHub 未做（等用户确认仓库名/公开私有）、I-104 清 Explorer 缓存需用户授权。**已做**：本地 `git init -b main` + 首次提交 + annotated tag `v0.9.0`；干净克隆预演通过（克隆后按 BUILD.md 补 `tools\ffmpeg\ffmpeg.exe` → build 0 警告 → 110/110）。
+- 未做（见 issues I-114 / VERIFY T18 末尾）：T18 的键鼠真机手测未人工按过（只跑了自动化 + 打包）、T15 待复核项未逐项人工复核、安装/卸载未在本机运行、上传 GitHub 已完成（公开仓库 `playfox2025/LiteCut`，main+tag `v0.9.0` = `2a455ec`）、I-104 清 Explorer 缓存需用户授权。**已做**：本地 `git init -b main` + 首次提交 + annotated tag `v0.9.0`；干净克隆预演通过（克隆后按 BUILD.md 补 `tools\ffmpeg\ffmpeg.exe` → build 0 警告 → 110/110）。
 - 下一步建议：用户在场时按 VERIFY T18 逐条按一遍（尤其 Q/W/E、Ctrl+←/→、Alt+Shift+←/→、Alt+拖交界、Ctrl+Alt+←/→、Alt+←/→、Shift+; 与菜单），有问题记 issues；确认后做安装/卸载验证；上传 GitHub 前问用户仓库名/公开私有（本地提交与 tag `v0.9.0` 已就绪）。
 
 ## Alpha_v0.2.1a 变更摘要（2026-12-19，I-97..I-101；用户“不用全量测试”）
