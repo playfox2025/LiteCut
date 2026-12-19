@@ -1,0 +1,209 @@
+{
+  "schema": "litecut.project",
+  "schemaVersion": 1,
+  "minReaderVersion": 1,
+  "app": {
+    "name": "LiteCut",
+    "version": "0.1.0"
+  },
+  "project": {
+    "id": "prj_fixture",
+    "name": "\u5939\u5177\u5DE5\u7A0B",
+    "createdAt": "2026-12-12T03:51:16.4567322Z",
+    "modifiedAt": "2026-12-12T14:50:51.2449709Z"
+  },
+  "sequence": {
+    "id": "seq_1",
+    "name": "\u5E8F\u5217 01",
+    "width": 1920,
+    "height": 1080,
+    "fpsNum": 30,
+    "fpsDen": 1,
+    "sampleRate": 48000,
+    "channels": 2,
+    "outPointUs": 2625000
+  },
+  "tracks": [
+    {
+      "id": "V1",
+      "kind": "video",
+      "index": 1,
+      "name": "V1",
+      "muted": false,
+      "clips": []
+    },
+    {
+      "id": "V2",
+      "kind": "video",
+      "index": 2,
+      "name": "V2",
+      "muted": false,
+      "clips": [
+        {
+          "id": "clp_b8ea3a44",
+          "assetId": "ast_7b582c99",
+          "kind": "video",
+          "startUs": 2151784,
+          "durationUs": 910715,
+          "sourceInUs": 375000,
+          "name": "clip \u6D4B\u8BD5.mp4",
+          "volumeDb": 0,
+          "muted": false,
+          "opacity": 1,
+          "audioDetached": true,
+          "end": 3062499
+        }
+      ]
+    },
+    {
+      "id": "A1",
+      "kind": "audio",
+      "index": 1,
+      "name": "A1",
+      "muted": false,
+      "clips": []
+    },
+    {
+      "id": "A2",
+      "kind": "audio",
+      "index": 2,
+      "name": "A2",
+      "muted": false,
+      "clips": [
+        {
+          "id": "clp_09cb64ef",
+          "assetId": "ast_7b582c99",
+          "kind": "audio",
+          "startUs": 1733316,
+          "durationUs": 910715,
+          "sourceInUs": 375000,
+          "name": "clip \u6D4B\u8BD5.mp4",
+          "volumeDb": -6,
+          "muted": true,
+          "opacity": 1,
+          "detachedFrom": "clp_b8ea3a44",
+          "audioDetached": false,
+          "end": 2644031
+        }
+      ]
+    }
+  ],
+  "assets": [
+    {
+      "id": "ast_7b582c99",
+      "path": "I:\\software\\LiteCut\\.tmp\\fixtures\\\u6D4B\u8BD5 \u7D20\u6750\\clip \u6D4B\u8BD5.mp4",
+      "kind": "video",
+      "name": "clip \u6D4B\u8BD5.mp4",
+      "durationUs": 2000000,
+      "width": 1280,
+      "height": 720,
+      "fpsNum": 30,
+      "fpsDen": 1,
+      "hasVideo": true,
+      "hasAudio": true,
+      "sampleRate": 48000,
+      "channels": 2,
+      "sizeBytes": 1898262,
+      "mtimeUtc": "2026-12-12T03:51:06.9899103Z",
+      "status": "online",
+      "addedAt": "2026-12-12T03:51:16.4508627Z"
+    },
+    {
+      "id": "ast_e7943959",
+      "path": "I:\\software\\LiteCut\\.tmp\\fixtures\\\u6D4B\u8BD5 \u7D20\u6750\\\u7EAF\u97F3\u9891 \u6D4B\u8BD5.mp3",
+      "kind": "audio",
+      "name": "\u7EAF\u97F3\u9891 \u6D4B\u8BD5.mp3",
+      "durationUs": 3000000,
+      "width": 0,
+      "height": 0,
+      "fpsNum": 30,
+      "fpsDen": 1,
+      "hasVideo": false,
+      "hasAudio": true,
+      "sampleRate": 48000,
+      "channels": 2,
+      "sizeBytes": 48944,
+      "mtimeUtc": "2026-12-12T03:51:07.0939098Z",
+      "status": "online",
+      "addedAt": "2026-12-12T03:51:16.4529830Z"
+    },
+    {
+      "id": "ast_c9c4d888",
+      "path": "I:\\software\\LiteCut\\.tmp\\fixtures\\\u6D4B\u8BD5 \u7D20\u6750\\\u9759\u5E27 \u6D4B\u8BD5.png",
+      "kind": "image",
+      "name": "\u9759\u5E27 \u6D4B\u8BD5.png",
+      "durationUs": 0,
+      "width": 640,
+      "height": 480,
+      "fpsNum": 30,
+      "fpsDen": 1,
+      "hasVideo": true,
+      "hasAudio": false,
+      "sampleRate": 48000,
+      "channels": 2,
+      "sizeBytes": 1971,
+      "mtimeUtc": "2026-12-12T03:51:07.1668172Z",
+      "status": "online",
+      "addedAt": "2026-12-12T03:51:16.4536137Z"
+    },
+    {
+      "id": "ast_5f7f0123",
+      "path": "I:\\software\\LiteCut\\.tmp\\fixtures\\\u6D4B\u8BD5 \u7D20\u6750\\4k \u6D4B\u8BD5.mp4",
+      "kind": "video",
+      "name": "4k \u6D4B\u8BD5.mp4",
+      "durationUs": 1000000,
+      "width": 3840,
+      "height": 2160,
+      "fpsNum": 30,
+      "fpsDen": 1,
+      "hasVideo": true,
+      "hasAudio": false,
+      "sampleRate": 48000,
+      "channels": 2,
+      "sizeBytes": 2871601,
+      "mtimeUtc": "2026-12-12T03:51:07.6178460Z",
+      "status": "online",
+      "addedAt": "2026-12-12T03:51:16.4546835Z"
+    },
+    {
+      "id": "ast_c69416b2",
+      "path": "I:\\software\\LiteCut\\.tmp\\fixtures\\\u6D4B\u8BD5 \u7D20\u6750\\\u635F\u574F \u6587\u4EF6.mp4",
+      "kind": "video",
+      "name": "\u635F\u574F \u6587\u4EF6.mp4",
+      "durationUs": 0,
+      "width": 0,
+      "height": 0,
+      "fpsNum": 30,
+      "fpsDen": 1,
+      "hasVideo": true,
+      "hasAudio": false,
+      "sampleRate": 48000,
+      "channels": 2,
+      "sizeBytes": 21,
+      "mtimeUtc": "2026-12-12T03:51:07.7130207Z",
+      "status": "online",
+      "addedAt": "2026-12-12T03:51:16.4566134Z"
+    }
+  ],
+  "timeline": {
+    "playheadUs": 1733316,
+    "zoomPxPerSec": 112,
+    "scrollUs": 0,
+    "snapEnabled": true,
+    "showWaveforms": true
+  },
+  "ui": {
+    "language": "zh-CN"
+  },
+  "frameRate": {
+    "num": 30,
+    "den": 1,
+    "value": 30,
+    "nominal": 30,
+    "isValid": true,
+    "frameDurationUs": 33333,
+    "display": "30"
+  },
+  "sequenceEndUs": 3062499,
+  "hasClips": true
+}

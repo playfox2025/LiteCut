@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>LiteCut.Core</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="I18n\Strings.zh-CN.json" LogicalName="LiteCut.Core.I18n.Strings.zh-CN.json" WithCulture="false" />
+    <EmbeddedResource Include="I18n\Strings.en-US.json" LogicalName="LiteCut.Core.I18n.Strings.en-US.json" WithCulture="false" />
+    <EmbeddedResource Include="I18n\Strings.zh-TC.json" LogicalName="LiteCut.Core.I18n.Strings.zh-TC.json" WithCulture="false" />
+  </ItemGroup>
+
+</Project>

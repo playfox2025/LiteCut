@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/LiteCut.App/LiteCut.App.csproj" />
+    <Project Path="src/LiteCut.Core/LiteCut.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LiteCut.Tests/LiteCut.Tests.csproj" />
+  </Folder>
+</Solution>

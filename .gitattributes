@@ -1,0 +1,14 @@
+# 文本按内容自动判断；二进制文件明确声明，避免被换行转换
+* text=auto
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.mp4 binary
+*.mp3 binary
+*.flac binary
+*.exe binary
+*.dll binary
+*.zip binary
+*.nupkg binary
+*.7z binary

@@ -1,0 +1,490 @@
+<Window x:Class="LiteCut.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:i18n="clr-namespace:LiteCut.App.I18n"
+        xmlns:loc="clr-namespace:LiteCut.App.I18n"
+        xmlns:controls="clr-namespace:LiteCut.App.Controls"
+        xmlns:preview="clr-namespace:LiteCut.App.Preview"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        Title="LiteCut"
+        Width="1280" Height="820" MinWidth="980" MinHeight="620" WindowStyle="None" ResizeMode="CanResize" Icon="Assets/icon-32.png"
+        WindowStartupLocation="CenterScreen"
+        AllowDrop="True" DragOver="Window_DragOver" Drop="Window_Drop"
+        Closing="Window_Closing" PreviewKeyDown="Window_PreviewKeyDown"
+        UseLayoutRounding="True" SnapsToDevicePixels="True">
+
+    <WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="32" ResizeBorderThickness="5" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
+
+    <!-- 0 深色标题栏（替代白色系统标题栏） -->
+    <DockPanel Background="{DynamicResource Skin.WindowBg}">
+        <Border DockPanel.Dock="Top" Height="32" Background="{DynamicResource Skin.PanelBg}" BorderBrush="{DynamicResource Skin.PanelBorder}" BorderThickness="0,0,0,1">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Image Source="Assets/icon-32.png" Width="16" Height="16" Margin="10,0,8,0" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextPrimary}" FontSize="12" />
+                <StackPanel Grid.Column="2" Orientation="Horizontal" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                    <Button Style="{StaticResource TitleButton}" Content="—" Click="TitleMin_Click" />
+                    <Button Style="{StaticResource TitleButton}" Content="□" Click="TitleMax_Click" />
+                    <Button Style="{StaticResource TitleButton}" Content="✕" Click="TitleClose_Click" />
+                </StackPanel>
+            </Grid>
+        </Border>
+        <!-- ① 菜单栏 -->
+        <Menu DockPanel.Dock="Top">
+            <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.file]}">
+                <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.file.new]}" Click="MenuNew_Click" InputGestureText="Ctrl+N" />
+                <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.file.open]}" Click="MenuOpen_Click" InputGestureText="Ctrl+O" />
+                <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.file.save]}" Click="MenuSave_Click" InputGestureText="Ctrl+S" />
+                <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.file.saveas]}" Click="MenuSaveAs_Click" InputGestureText="Ctrl+Shift+S" />
+                <Separator />
+                <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.file.import]}" Click="MenuImport_Click" InputGestureText="Ctrl+I" />
+                <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.file.export]}" x:Name="ExportMenuItem" Click="MenuExport_Click" InputGestureText="Ctrl+M" IsEnabled="False" />
+                <Separator />
+                <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.file.exit]}" Click="MenuExit_Click" />
+            </MenuItem>
+            <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.clip]}">
+                <MenuItem x:Name="SplitMenuItem" Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.clip.split]}" InputGestureText="Ctrl+K" Click="MenuSplit_Click" IsEnabled="False" />
+                <MenuItem x:Name="DetachMenuItem" Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.clip.detachAudio]}" Click="MenuDetachAudio_Click" IsEnabled="False" />
+                <MenuItem x:Name="MuteMenuItem" Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.clip.mute]}" InputGestureText="S" Click="MenuMute_Click" IsEnabled="False" />
+                <MenuItem x:Name="MoveToMenuItem" Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.clip.moveToTrack]}" IsEnabled="False">
+                    <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.clip.moveTo.v1]}" Tag="V1" Click="MenuMoveToTrack_Click" />
+                    <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.clip.moveTo.v2]}" Tag="V2" Click="MenuMoveToTrack_Click" />
+                    <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.clip.moveTo.a1]}" Tag="A1" Click="MenuMoveToTrack_Click" />
+                    <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.clip.moveTo.a2]}" Tag="A2" Click="MenuMoveToTrack_Click" />
+                </MenuItem>
+                <Separator />
+                <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.clip.setIn]}" InputGestureText="I" Click="MenuSetIn_Click" />
+                <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.clip.setOut]}" InputGestureText="O" Click="MenuSetOut_Click" />
+                <Separator />
+                <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.clip.gapPrev]}" InputGestureText="Ctrl+Shift+;" Click="MenuGapPrev_Click" />
+                <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.clip.gapNext]}" InputGestureText="Shift+;" Click="MenuGapNext_Click" />
+                <Separator />
+                <MenuItem x:Name="ClearInMenuItem" Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.clip.clearIn]}" InputGestureText="Ctrl+Shift+I" Click="MenuClearIn_Click" />
+                <MenuItem x:Name="ClearOutMenuItem" Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.clip.clearOut]}" InputGestureText="Ctrl+Shift+O" Click="MenuClearOut_Click" />
+                <MenuItem x:Name="ClearInOutMenuItem" Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.clip.clearInOut]}" InputGestureText="Ctrl+Shift+X" Click="MenuClearInOut_Click" />
+            </MenuItem>
+            <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.help]}">
+                <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.help.selfcheck]}" Click="MenuSelfCheck_Click" />
+                <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.help.openLogs]}" Click="MenuOpenLogs_Click" />
+                <Separator />
+                <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.help.about]}" Click="MenuAbout_Click" />
+            </MenuItem>
+        </Menu>
+
+        <!-- ② 工具条 -->
+        <Border DockPanel.Dock="Top" Background="{DynamicResource Skin.PanelBg}"
+                BorderBrush="{DynamicResource Skin.PanelBorder}" BorderThickness="0,1,0,1" Padding="6,4">
+            <StackPanel Orientation="Horizontal">
+                <Button x:Name="ImportButton" Style="{StaticResource AccentButton}"
+                        Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[bin.import]}"
+                        Click="MenuImport_Click" Margin="0,0,8,0" />
+                <Button x:Name="ExportButton"
+                        Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.file.export]}"
+                        Click="MenuExport_Click" IsEnabled="False" />
+                <Button x:Name="SettingsButton"
+                        Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.edit.settings]}"
+                        Click="MenuSettings_Click" />
+                <TextBlock x:Name="ProjectHint" VerticalAlignment="Center" Margin="14,0,0,0"
+                           Foreground="{DynamicResource Skin.TextSecondary}" />
+            </StackPanel>
+        </Border>
+
+        <!-- ③ 状态栏 -->
+        <StatusBar DockPanel.Dock="Bottom" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Skin.PanelBorder}">
+            <StatusBarItem>
+                <TextBlock x:Name="StatusText" />
+            </StatusBarItem>
+            <StatusBarItem HorizontalAlignment="Right">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock x:Name="SelfCheckText" Foreground="{DynamicResource Skin.TextSecondary}" Margin="0,0,16,0" />
+                    <TextBlock x:Name="LogText" Foreground="{DynamicResource Skin.TextSecondary}" />
+                </StackPanel>
+            </StatusBarItem>
+        </StatusBar>
+
+        <!-- ④ 工作区 -->
+        <Grid Margin="6,6,6,0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="5" />
+                <RowDefinition Height="300" MinHeight="180" />
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="300" MinWidth="220" />
+                <ColumnDefinition Width="5" />
+                <ColumnDefinition Width="*" MinWidth="320" />
+                <ColumnDefinition Width="5" />
+                <ColumnDefinition Width="300" MinWidth="220" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 素材箱 -->
+            <Grid Grid.Row="0" Grid.Column="0" Background="{DynamicResource Skin.PanelBg}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid Margin="8,6,8,4">
+                    <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[panel.bin]}" FontWeight="SemiBold" />
+                    <TextBlock x:Name="BinCount" HorizontalAlignment="Right" Foreground="{DynamicResource Skin.TextSecondary}" />
+                </Grid>
+                <Grid Grid.Row="1">
+                    <ListBox x:Name="AssetList" Background="Transparent" SelectionMode="Extended" MouseDoubleClick="AssetList_MouseDoubleClick"
+                             ContextMenuOpening="AssetList_ContextMenuOpening">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="2,2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="70" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid Width="64" Height="36" VerticalAlignment="Center">
+                                        <Border Background="{DynamicResource Skin.Field}" CornerRadius="3" />
+                                        <Image Source="{Binding Thumbnail}" Stretch="UniformToFill" />
+                                        <TextBlock Text="{Binding KindText}" Foreground="{DynamicResource Skin.Accent}"
+                                                   FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Thumbnail}" Value="{x:Null}">
+                                                            <Setter Property="Visibility" Value="Visible" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </Grid>
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding Meta}" Foreground="{DynamicResource Skin.TextSecondary}"
+                                                   FontSize="11" TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                        <ListBox.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[bin.context.insert]}" Click="BinInsert_Click" IsEnabled="False" />
+                                <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[bin.context.reveal]}" Click="BinReveal_Click" />
+                                <Separator />
+                                <MenuItem Header="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[bin.context.remove]}" Click="BinRemove_Click" />
+                            </ContextMenu>
+                        </ListBox.ContextMenu>
+                    </ListBox>
+                    <TextBlock x:Name="BinEmpty"
+                               Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[bin.empty]}"
+                               Foreground="{DynamicResource Skin.TextSecondary}"
+                               TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center"
+                               Margin="18,0" IsHitTestVisible="False" />
+                </Grid>
+            </Grid>
+
+            <GridSplitter Grid.Row="0" Grid.Column="1" Width="5" HorizontalAlignment="Stretch" />
+
+            <!-- 预览 -->
+            <Grid Grid.Row="0" Grid.Column="2" Background="{DynamicResource Skin.PanelBg}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Margin="8,6,8,4" FontWeight="SemiBold"
+                           Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[panel.preview]}" />
+                <Border x:Name="PreviewFrame" Grid.Row="1" Margin="8,0" Background="#000000" ClipToBounds="True">
+                    <Grid>
+                        <preview:PreviewSurface x:Name="PreviewSurface" />
+                        <TextBlock x:Name="PreviewHint"
+                                   Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[preview.noSequence]}"
+                                   Foreground="{DynamicResource Skin.TextSecondary}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" />
+                    </Grid>
+                </Border>
+                <Grid Grid.Row="2" Margin="8,6,8,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="PreviewTimecode" Text="00:00:00:00" Foreground="{DynamicResource Skin.TextSecondary}"
+                               VerticalAlignment="Center" MinWidth="92" FontFamily="Consolas" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center">
+                        <Button x:Name="AddTextButton" Content="T" MinWidth="30" Padding="6,2" Margin="2,0"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[toolbar.addText]}"
+                                Click="AddText_Click" />
+                        <Button x:Name="HomeButton" Content="⏮" MinWidth="30" Padding="6,2" Margin="2,0"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[preview.home]}"
+                                Click="HomeButton_Click" />
+                        <Button x:Name="PrevFrameButton" Content="◀" MinWidth="30" Padding="6,2" Margin="2,0"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[preview.prevFrame]}"
+                                Click="PrevFrameButton_Click" />
+                        <Button x:Name="PlayPauseButton" Content="▶" MinWidth="34" Padding="6,2" Margin="2,0"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[preview.play]}"
+                                Click="PlayPauseButton_Click" />
+                        <Button x:Name="NextFrameButton" Content="▷" MinWidth="30" Padding="6,2" Margin="2,0"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[preview.nextFrame]}"
+                                Click="NextFrameButton_Click" />
+                        <Button x:Name="EndButton" Content="⏭" MinWidth="30" Padding="6,2" Margin="2,0"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[preview.end]}"
+                                Click="EndButton_Click" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock x:Name="PreviewStatus" Foreground="{DynamicResource Skin.TextSecondary}"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="180" />
+                        <!-- 预览画质：自动/高/中/低，放在预览右下角（v0.2 UI-4） -->
+                        <ComboBox x:Name="QualityCombo" Width="92" Margin="8,0,0,0"
+                                  ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[preview.quality]}"
+                                  SelectionChanged="QualityCombo_SelectionChanged" />
+                    </StackPanel>
+                </Grid>
+            </Grid>
+
+            <GridSplitter Grid.Row="0" Grid.Column="3" Width="5" HorizontalAlignment="Stretch" />
+
+            <!-- 属性 -->
+            <Grid Grid.Row="0" Grid.Column="4" Background="{DynamicResource Skin.PanelBg}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <TextBlock Margin="8,6,8,4" FontWeight="SemiBold"
+                           Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[panel.properties]}" />
+                <Grid Grid.Row="1" Margin="10,4,10,10">
+                    <TextBlock x:Name="PropertyHint"
+                               Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.empty]}"
+                               Foreground="{DynamicResource Skin.TextSecondary}" TextWrapping="Wrap" />
+                    <ScrollViewer x:Name="PropertyScroll" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                    <StackPanel x:Name="PropertyPanel">
+                        <TextBlock x:Name="PropName" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock x:Name="PropMeta" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource Skin.TextSecondary}" TextWrapping="Wrap" />
+                        <TextBlock Margin="0,14,0,2" Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.volume]}" />
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="52" />
+                            </Grid.ColumnDefinitions>
+                            <!-- I-72：参考刻度线保留在滑条上方，两端标明 +100 / -100 -->
+                            <Grid Grid.Row="0" Grid.Column="0" Margin="0,0,0,1">
+                                <TextBlock Text="-100" HorizontalAlignment="Left" FontSize="10"
+                                           Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <TextBlock Text="+100" HorizontalAlignment="Right" FontSize="10"
+                                           Foreground="{DynamicResource Skin.TextSecondary}" />
+                            </Grid>
+                            <Slider x:Name="VolumeSlider" Grid.Row="1" Grid.Column="0" Minimum="-100" Maximum="100"
+                                    SmallChange="0.5" LargeChange="5" TickFrequency="10" TickPlacement="TopLeft"
+                                    IsSnapToTickEnabled="False" Margin="0,2,0,0"
+                                    ValueChanged="VolumeSlider_ValueChanged" />
+                            <TextBlock x:Name="PropVolumeText" Grid.Row="1" Grid.Column="1" MinWidth="52"
+                                       TextAlignment="Right" VerticalAlignment="Center" />
+                        </Grid>
+                        <CheckBox x:Name="MuteCheck" Margin="0,10,0,0"
+                                  Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.mute]}"
+                                  Click="PropMute_Click" />
+
+                        <!-- ===== 变换（位置/缩放/旋转/锚点/不透明度）：媒体、图片、文字通用（v0.2.0） ===== -->
+                        <StackPanel x:Name="TransformSection" Margin="0,12,0,0">
+                            <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.transform]}"
+                                       FontWeight="SemiBold" Margin="0,0,0,4" />
+                            <UniformGrid Columns="4" Rows="1">
+                                <TextBlock Text="X" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <TextBox x:Name="PropX" Margin="0,0,6,0" LostFocus="TransformBox_LostFocus" KeyDown="TransformBox_KeyDown"
+                                         ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.posXTip]}" />
+                                <TextBlock Text="Y" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <TextBox x:Name="PropY" LostFocus="TransformBox_LostFocus" KeyDown="TransformBox_KeyDown"
+                                         ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.posYTip]}" />
+                            </UniformGrid>
+                            <UniformGrid Columns="4" Margin="0,4,0,0">
+                                <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.scaleX]}" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <TextBox x:Name="PropScaleX" Margin="0,0,6,0" LostFocus="TransformBox_LostFocus" KeyDown="TransformBox_KeyDown" />
+                                <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.scaleY]}" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <TextBox x:Name="PropScaleY" LostFocus="TransformBox_LostFocus" KeyDown="TransformBox_KeyDown" />
+                            </UniformGrid>
+                            <CheckBox x:Name="PropUniform" Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.uniform]}"
+                                      IsChecked="True" Margin="0,4,0,0" />
+                            <UniformGrid Columns="4" Margin="0,4,0,0">
+                                <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.rotation]}" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <TextBox x:Name="PropRotation" Margin="0,0,6,0" LostFocus="TransformBox_LostFocus" KeyDown="TransformBox_KeyDown" />
+                                <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.opacity]}" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <TextBox x:Name="PropOpacity" LostFocus="TransformBox_LostFocus" KeyDown="TransformBox_KeyDown" />
+                            </UniformGrid>
+                            <UniformGrid Columns="4" Margin="0,4,0,0">
+                                <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.anchorX]}" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <TextBox x:Name="PropAnchorX" Margin="0,0,6,0" LostFocus="TransformBox_LostFocus" KeyDown="TransformBox_KeyDown" />
+                                <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.anchorY]}" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <TextBox x:Name="PropAnchorY" LostFocus="TransformBox_LostFocus" KeyDown="TransformBox_KeyDown" />
+                            </UniformGrid>
+                            <Button x:Name="ResetTransformButton" Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.resetTransform]}"
+                                    Margin="0,6,0,0" HorizontalAlignment="Left" Click="ResetTransform_Click" />
+                        </StackPanel>
+
+                        <!-- ===== 文字（PR 文字属性对齐：字体/样式/对齐/填充/描边/背景/阴影/行距） ===== -->
+                        <StackPanel x:Name="TextSection" Margin="0,12,0,0" Visibility="Collapsed">
+                            <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.text]}"
+                                       FontWeight="SemiBold" Margin="0,0,0,4" />
+                            <TextBox x:Name="PropTextContent" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="48" MaxHeight="110"
+                                     VerticalScrollBarVisibility="Auto" TextChanged="PropTextContent_TextChanged" LostFocus="PropTextContent_LostFocus" />
+                            <Grid Margin="0,4,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="6" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="6" />
+                    <ColumnDefinition Width="46" />
+                    <ColumnDefinition Width="6" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ComboBox x:Name="PropFontFamily" Grid.Column="0" IsEditable="False" IsTextSearchEnabled="True"
+                    SelectionChanged="PropFontFamily_SelectionChanged" LostFocus="PropFontFamily_LostFocus" />
+                <TextBlock Grid.Column="2" Text="px" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                <TextBox x:Name="PropFontSize" Grid.Column="4" LostFocus="PropTextNumber_LostFocus" KeyDown="PropTextNumber_KeyDown"
+                    ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.fontSize]}" />
+                <StackPanel Grid.Column="6" Orientation="Horizontal">
+                                    <CheckBox x:Name="PropBold" Content="B" FontWeight="Bold" Click="PropTextStyle_Click" VerticalAlignment="Center" />
+                                    <CheckBox x:Name="PropItalic" Content="I" FontStyle="Italic" Click="PropTextStyle_Click" Margin="6,0,0,0" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Grid>
+                            <UniformGrid Columns="4" Margin="0,4,0,0">
+                                <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.lineSpacing]}" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <TextBox x:Name="PropLineSpacing" Margin="0,0,6,0" LostFocus="PropTextNumber_LostFocus" KeyDown="PropTextNumber_KeyDown" />
+                                <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.rotation]}" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <TextBox x:Name="PropTextRotationNote" IsReadOnly="True" IsTabStop="False" Foreground="{DynamicResource Skin.TextSecondary}">
+                                    <TextBox.Style>
+                                        <Style TargetType="TextBox">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </Style>
+                                    </TextBox.Style>
+                                </TextBox>
+                            </UniformGrid>
+                            <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.alignment]}" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <ComboBox x:Name="PropTextAlign" Width="110" Margin="8,0,0,0" SelectionChanged="PropTextAlign_SelectionChanged" />
+                            </StackPanel>
+                            <Grid Margin="0,4,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.fill]}" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <TextBox x:Name="PropTextColor" Grid.Column="1" Margin="8,0,10,0" LostFocus="PropTextNumber_LostFocus" KeyDown="PropTextNumber_KeyDown" />
+                                <TextBlock Grid.Column="2" Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.colorPreview]}" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <Border x:Name="PropFillSwatch" Grid.Column="3" Height="18" Margin="8,0,0,0" BorderThickness="1"
+                                        BorderBrush="{DynamicResource Skin.PanelBorder}" />
+                            </Grid>
+                            <CheckBox x:Name="PropStrokeEnabled" Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.stroke]}" Margin="0,6,0,0" Click="PropTextStyle_Click" />
+                            <UniformGrid Columns="4" Margin="0,4,0,0">
+                                <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.strokeColor]}" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <TextBox x:Name="PropStrokeColor" Margin="0,0,6,0" LostFocus="PropTextNumber_LostFocus" KeyDown="PropTextNumber_KeyDown" />
+                                <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.strokeWidth]}" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <TextBox x:Name="PropStrokeWidth" LostFocus="PropTextNumber_LostFocus" KeyDown="PropTextNumber_KeyDown" />
+                            </UniformGrid>
+                            <CheckBox x:Name="PropBackgroundEnabled" Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.background]}" Margin="0,6,0,0" Click="PropTextStyle_Click" />
+                            <Grid Margin="0,4,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.backgroundColor]}" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <TextBox x:Name="PropBackgroundColor" Grid.Column="1" Margin="8,0,0,0" LostFocus="PropTextNumber_LostFocus" KeyDown="PropTextNumber_KeyDown" />
+                            </Grid>
+                            <CheckBox x:Name="PropShadowEnabled" Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.shadow]}" Margin="0,6,0,0" Click="PropTextStyle_Click" />
+                            <UniformGrid Columns="4" Margin="0,4,0,0">
+                                <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.shadowColor]}" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <TextBox x:Name="PropShadowColor" Margin="0,0,6,0" LostFocus="PropTextNumber_LostFocus" KeyDown="PropTextNumber_KeyDown" />
+                                <TextBlock Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[prop.shadowOffset]}" VerticalAlignment="Center" Foreground="{DynamicResource Skin.TextSecondary}" />
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBox x:Name="PropShadowDX" Width="34" LostFocus="PropTextNumber_LostFocus" KeyDown="PropTextNumber_KeyDown" />
+                                    <TextBox x:Name="PropShadowDY" Width="34" Margin="4,0,0,0" LostFocus="PropTextNumber_LostFocus" KeyDown="PropTextNumber_KeyDown" />
+                                </StackPanel>
+                            </UniformGrid>
+                        </StackPanel>
+                    </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </Grid>
+
+            <GridSplitter Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="5" Height="5"
+                          HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+
+            <!-- 时间轴（M3：真实控件） -->
+            <Grid Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="5" Background="{DynamicResource Skin.PanelBg}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <DockPanel Margin="8,4,8,4" LastChildFill="False">
+                    <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center"
+                               Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[panel.timeline]}" FontWeight="SemiBold" />
+                    <TextBlock x:Name="TimelineStats" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="10,0,0,0"
+                               Foreground="{DynamicResource Skin.TextSecondary}" />
+                    <!-- 常用剪辑动作：小图标，贴着时间轴（v0.2 UI-6 / UI-10） -->
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="14,0">
+                        <Button x:Name="UndoButton" Style="{StaticResource IconButton}" Content="↶"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.edit.undo]}" Click="MenuUndo_Click" />
+                        <Button x:Name="RedoButton" Style="{StaticResource IconButton}" Content="↷"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[menu.edit.redo]}" Click="MenuRedo_Click" />
+                        <Border Width="1" Background="{DynamicResource Skin.PanelBorder}" Margin="4,2" />
+                        <Button x:Name="SplitButton" Style="{StaticResource IconButton}" Content="✂"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[toolbar.split]}" Click="MenuSplit_Click" />
+                        <!-- Alpha_v0.2.1a：工具栏垃圾桶换成与轨道头同一版 PR 风格线性图标（盖+提手+梯形桶身+三条竖槽） -->
+                        <Button x:Name="DeleteButton" Style="{StaticResource IconButton}"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[toolbar.delete]}" Click="MenuDelete_Click">
+                            <Viewbox Width="18" Height="16">
+                                <Canvas Width="18" Height="16">
+                                    <Path Data="M 6.4,3.4 H 11.6 M 2.2,5.3 H 15.8 M 4.0,7.2 L 5.2,13.8 H 12.8 L 14.0,7.2 M 6.6,9.2 V 11.8 M 9,9.2 V 11.8 M 11.4,9.2 V 11.8"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                          StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+                        <Border Width="1" Background="{DynamicResource Skin.PanelBorder}" Margin="4,2" />
+                        <Button x:Name="InButton" Style="{StaticResource IconButton}" Content="⟦"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[toolbar.setInTip]}" Click="MenuSetIn_Click" />
+                        <Button x:Name="OutButton" Style="{StaticResource IconButton}" Content="⟧"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[toolbar.setOutTip]}" Click="MenuSetOut_Click" />
+                        <Border Width="1" Background="{DynamicResource Skin.PanelBorder}" Margin="4,2" />
+                        <Button x:Name="DetachButton" Style="{StaticResource IconButton}" Content="♪"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[toolbar.detachAudio]}" Click="MenuDetachAudio_Click" />
+                        <Button x:Name="MuteButton" Style="{StaticResource IconButton}" Content="⊘"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[toolbar.mute]}" Click="MenuMute_Click" />
+                        <Border Width="1" Background="{DynamicResource Skin.PanelBorder}" Margin="4,2" />
+                        <Button x:Name="AddVideoTrackButton" Style="{StaticResource IconButton}" Content="V+"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[toolbar.addVideoTrack]}" Click="AddVideoTrack_Click" />
+                        <Button x:Name="AddAudioTrackButton" Style="{StaticResource IconButton}" Content="A+"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[toolbar.addAudioTrack]}" Click="AddAudioTrack_Click" />
+                        <Border Width="1" Background="{DynamicResource Skin.PanelBorder}" Margin="4,2" />
+                        <Button x:Name="ZoomOutButton" Style="{StaticResource IconButton}" Content="－"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[toolbar.zoomOut]}" Click="ZoomOut_Click" />
+                        <Button x:Name="ZoomInButton" Style="{StaticResource IconButton}" Content="＋"
+                                ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[toolbar.zoomIn]}" Click="ZoomIn_Click" />
+                    </StackPanel>
+                </DockPanel>
+                <Grid Grid.Row="1" Margin="6,0,6,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <controls:TimelineControl x:Name="Timeline" Grid.Column="0" />
+                    <ScrollBar x:Name="TimelineVScroll" Grid.Column="1" Orientation="Vertical" Width="12" Margin="2,0,0,0"
+                               Style="{StaticResource VerticalScrollBar}"
+                               Minimum="0" Maximum="1" SmallChange="1" LargeChange="10"
+                               ValueChanged="TimelineVScroll_ValueChanged" Visibility="Collapsed" />
+                </Grid>
+                <ScrollBar x:Name="TimelineScroll" Grid.Row="2" Orientation="Horizontal" Margin="6,0,6,4"
+                           Minimum="0" Maximum="1" SmallChange="1" LargeChange="10"
+                           ValueChanged="TimelineScroll_ValueChanged" />
+            </Grid>        </Grid>
+    </DockPanel>
+</Window>

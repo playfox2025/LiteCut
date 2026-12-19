@@ -1,0 +1,22 @@
+<Window x:Class="LiteCut.App.ProxyDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ResizeMode="NoResize" ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
+        Width="480" Height="180">
+    <Border Background="{DynamicResource Skin.PanelBg}" BorderBrush="{DynamicResource Skin.PanelBorder}"
+            BorderThickness="1" CornerRadius="6" Padding="18">
+        <StackPanel>
+            <TextBlock x:Name="TitleText" FontSize="14" FontWeight="SemiBold"
+                       Foreground="{DynamicResource Skin.TextPrimary}" Margin="0,0,0,8" />
+            <TextBlock x:Name="FileNameText" Foreground="{DynamicResource Skin.TextSecondary}"
+                       TextTrimming="CharacterEllipsis" Margin="0,0,0,10" />
+            <ProgressBar x:Name="Progress" Height="14" Minimum="0" Maximum="1" BorderThickness="0"
+                         Foreground="{DynamicResource Skin.Accent}" Background="{DynamicResource Skin.Field}" />
+            <DockPanel Margin="0,12,0,0">
+                <Button x:Name="CancelButton" DockPanel.Dock="Right" Click="Cancel_Click" />
+                <TextBlock x:Name="PercentText" Foreground="{DynamicResource Skin.TextPrimary}" VerticalAlignment="Center" />
+            </DockPanel>
+        </StackPanel>
+    </Border>
+</Window>

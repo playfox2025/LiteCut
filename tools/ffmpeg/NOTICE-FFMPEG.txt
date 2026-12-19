@@ -1,0 +1,28 @@
+LiteCut 随包附带的 ffmpeg
+======================
+
+二进制的来源与版本
+------------------
+文件：tools\ffmpeg\ffmpeg.exe
+版本：ffmpeg 8.0.1-essentials_build（www.gyan.dev 构建，GCC 15.2.0 / MSYS2）
+大小：99,264,000 字节
+SHA-256：见同目录 SHA256.txt（发布时生成）
+
+许可证
+------
+该构建启用 --enable-gpl --enable-version3，因此以 GNU General Public License v3
+（GPLv3）分发。完整许可证文本见同目录 COPYING.GPLv3。
+
+LiteCut 通过独立进程调用 ffmpeg.exe（命令行 + 管道），不链接、不修改其代码；
+按 GPL 的“聚合作品”处理：LiteCut 本身不因此被要求以 GPL 发布。
+
+对应源码
+--------
+ffmpeg 源码：https://ffmpeg.org/download.html （8.0.1 版本）
+构建脚本与许可说明：https://www.gyan.dev/ffmpeg/builds/
+如需本二进制对应的完整源码，可按上述地址获取 8.0.1 源码，并使用 gyan.dev
+公布的构建配置（见 --version 输出中的 configuration 一行）重新构建。
+
+再分发
+------
+再分发本随包时请一并保留本文件与 COPYING.GPLv3。
