@@ -450,3 +450,12 @@
 - 用户授权后操作：结束 explorer 进程 → 删除 `%LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_*.db`（清掉 15 个）与 `%LOCALAPPDATA%\IconCache.db` → 重启 explorer → 打开 `C:\Users\Administrator\Desktop\新建文件夹` → 查看→大图标（Ctrl+Shift+2）与查看→超大图标 截图。
 - 结果：LiteCut.exe 在「大图标」「超大图标」视图下都显示新设计（深色底 + 白色播放三角 + 右上角青→粉渐变角标），悬停提示「文件版本: 0.9.0.0、大小: 214 KB」。证据：`.out\evidence\alpha40-icon-large-icons.png`、`.out\evidence\alpha40-icon-extra-large-icons.png`。
 - 结论：exe 内嵌图标无误，I-104 的根因就是 Explorer 旧图标缓存；清缓存后解决，不需改代码。副作用：重启 Explorer 会关闭所有已打开的文件夹窗口（树上的资源管理器窗口）。
+## 2026-12-19 22:44 T18 续测：切换窗口键盘布局为英文后，W / E / 删除 / 空隙导航 / Slip / Slide 真机通过
+- 发现：中文输入法布局（0x08040804）激活时，自动化发送的裸字母键 Q/W/E 被输入法截走（LiteCut 线程收不到）；用 `WM_INPUTLANGCHANGEREQUEST(0x0050)` 只把 LiteCut 窗口线程的键盘布局临时切到 en-IE（0x18091809）后，同一按键立刻生效。**用户影响提示**：中文输入法中文模式下裸字母快捷键可能被输入法拦截；建议按快捷键时切到英文输入法（ENG）或后续加 `ImeProcessedKey` 处理（记 I-118 待评估）。
+- W（波纹修剪下一编辑点到播放头）：播放头 3,233,301us（C 内）→ 状态「波纹修剪：下一编辑点到播放头」，Ctrl+S 后 JSON：C.mp4 start=3,000,000 dur=233,301 end=3,233,301（V2/A1 未动）。
+- E（扩展到播放头）：点 ruler 到 3,833,295us，选 V1 C.mp4，按 E → 状态「已扩展 1 段到播放头」，JSON：C.mp4 start=3,000,000 dur=833,295 end=3,833,295。
+- Delete：选 V1 B.mp4 按 Delete → 状态「已删除选中剪辑」，V1 剩 A[0,2,000,000]、C[3,000,000,3,833,295]；Ctrl+Z×3 恢复 B。
+- 空隙导航：删 B 后空隙 = [2,199,998(D 尾), 3,000,000(C 头)]。播放头 0.3s：Shift+; → 状态「已跳到空隙起点」，时间码 00:00:02:05；再 Shift+; → 「没有更多空隙」；移到 3,966,667us 后 Ctrl+Shift+; → 「已跳到空隙起点」，回 00:00:02:05。
+- Slip：选 V1 C.mp4（dur 833,295, src 0）→ Ctrl+Alt+→ 状态「滑移 1 帧」，JSON src=33,333；Ctrl+Alt+← 状态「滑移 -1 帧」。
+- Slide：先 Slip C 使 src=33,333，选 V1 B.mp4（A.End=B.Start=2,000,000；B.End=C.Start=3,000,000）→ Alt+← 状态「滑动 -1 帧」，JSON：A dur=1,966,667；B start=1,966,667 dur=1,000,000；C start=2,966,667 dur=866,628 src=0，右尾仍 3,833,295（总时长不变）；Alt+→ 状态「滑动 1 帧」复原为 A dur=2,000,000、B start=2,000,000、C start=3,000,000 dur=833,295 src=33,333。注：右邻 SourceIn=0 时 Slide 左移会被夹取为 0（提示需左右紧邻），属素材头边界。
+- 仍未真机验证：Q 正向（与 W/E 同类路径，代码对称）、Alt+拖交界 Roll、Speed≠1 提示、T15 待复核项、卸载。证据：`alpha40-verify/k1-w-en-layout.png`、`k2-gap.png`、`k3-slip.png`、`k5-slide-ok.png`。
