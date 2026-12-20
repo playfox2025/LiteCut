@@ -81,7 +81,7 @@ pwsh -NoProfile -File scripts\make-installer.ps1 -Version v0.9.1-12201505   # �
 
 ## 5. 已知遗留 / 可继续做的事（按优先级）
 
-- **GitHub #2（open，重复的 #1 已关）导入耗时 / 4K 首播顿挫 / 疑似音画不同步**：导入 4K 源时同步跑 ffmpeg 代理转码（`src\LiteCut.Core\Media\ProxyService.cs` BuildArgs：libx264、`-preset veryfast -crf 26`、1920×1080@30 软编码；日志 `proxy-built … 85,257 ms`），4 分钟 4K 导入两分钟属当前设计；4K 导入后首播顿挫来自预览软解 + 丢帧策略（`PlaybackVideoPump` 队列满 2 帧未开播丢帧；`VideoPumpPolicy` 落后超阈值丢帧、仅非掉帧帧 `BitmapSource.Create + Freeze`），未见独立音画不同步根因（播放头为墙钟驱动）。可在 `issues.md` 里记的 I-120 名下继续做（预热、更平滑追帧、评估硬解可行性、代理策略/优先级）。v0.9.1-12201505 未改这部分代码。
+- **GitHub #2（open，重复的 #1 已关）导入耗时 / 4K 首播顿挫 / 疑似音画不同步**：导入 4K 源时同步跑 ffmpeg 代理转码（`src\LiteCut.Core\Media\ProxyService.cs` BuildArgs：libx264、`-preset veryfast -crf 26`、1920×1080@30 软编码；日志 `proxy-built … 85,257 ms`），4 分钟 4K 导入两分钟属当前设计；4K 导入后首播顿挫来自预览软解 + 丢帧策略（`PlaybackVideoPump` 队列满 2 帧未开播丢帧；`VideoPumpPolicy` 落后超阈值丢帧、仅非掉帧帧 `BitmapSource.Create + Freeze`），未见独立音画不同步根因（播放头为墙钟驱动）。可在 `issues.md` 里记的 I-120 名下继续做（预热、更平滑追帧、评估硬解可行性、代理策略/优先级）。v0.9.1-12201505 未改这部分代码。**2026-12-20 15:15 用户提出预览代理体验改造（设置像皮肤/语言、新建即刷新、快捷栏同步、拖动排序、「自动」改「原画」），设计稿已写 `docs\PREVIEW-PROXY-PLAN.md`（原画为默认来源；设置列表即点即用；代理按需后台生成不挡导入），待与 #2 一起实施；本轮只写方案未改代码。**
 - **I-118 中文输入法拦截裸字母快捷键**：中文输入法中文模式下，Q/W/E 等裸字母在自动化下发时被 IME 截走（切英文输入法，或把 LiteCut 线程键盘输入语言临时切换后立即生效；Ctrl 组合键不受影响）。下一步：评估在 `Window_PreviewKeyDown`/InputBindings 处理 `ImeProcessedKey`、或至少提示用英文输入；已记录 `issues.md`。
 - **A10 Speed ≠ 1**：只有字段/夹取（0.1..20）/`SourceSpanUs=round(dur×speed)`/导出与属性面板提示（`speed-not-rendered:<id>`）；**没有变速渲染、没有 UI 设置入口**（改 JSON 才见）。T18 第 8 步（手改 speed=2 看提示）尚未人工逐项看，测试已覆盖。
 - **T15 待复核项未逐项人工复核**（清单见 `docs\VERIFY.md` T15）：预览手柄连续操作、拖动吸附线、文字面板滚动、导出文字层临时目录清理、播放中带文字预览等。其中一些在后续版本已复查，接手时按 VERIFY 最新记录为准。
