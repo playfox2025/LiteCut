@@ -193,7 +193,7 @@ public sealed class AudioPlayer : IDisposable
     {
         var stream = _process.StandardOutput.BaseStream;
         var slot = 0;
-        double peak = 0;
+        var peak = 0;
         try
         {
             while (!_stopping)
@@ -205,7 +205,11 @@ public sealed class AudioPlayer : IDisposable
                     Thread.Sleep(10);
                     waited += 10;
                     slot = (slot + 1) % BufferCount;
-                    if (waited > 2000) return;
+                    if (waited > 2000)
+                    {
+                        LiteCut.App.App.Log.Warn("audio-feeder-stalled", ("slot", slot));
+                        return;
+                    }
                 }
                 if (_stopping) return;
 
@@ -218,12 +222,11 @@ public sealed class AudioPlayer : IDisposable
                 }
                 if (read < BufferBytes) Array.Clear(_readBuffer, read, BufferBytes - read);
 
-                for (var i = 0; i + 1 < BufferBytes; i += 2)
-                {
-                    var v = Math.Abs((short)(_readBuffer[i] | (_readBuffer[i + 1] << 8)));
-                    if (v > peak) peak = v;
-                }
-                Peak = peak / short.MaxValue;
+                // 峰值必须按 int 取绝对值：Math.Abs((short)-32768) 会抛 OverflowException，
+                // 之前被下面的 catch 静默吞掉，喂料线程直接退出（I-119）。
+                var peakSample = PcmLevels.PeakSample(_readBuffer);
+                if (peakSample > peak) peak = peakSample;
+                Peak = PcmLevels.PeakLevel(peak);
 
                 Marshal.Copy(_readBuffer, 0, _data[slot], BufferBytes);
                 var header = new WaveHdr
@@ -245,15 +248,23 @@ public sealed class AudioPlayer : IDisposable
                     break;
                 }
                 if (_writtenBytes == 0)
-                    LiteCut.App.App.Log.Info("audio-first-write", ("bytes", read), ("peak", Math.Round(peak / short.MaxValue, 4)));
+                    LiteCut.App.App.Log.Info("audio-first-write", ("bytes", read), ("peak", Math.Round(PcmLevels.PeakLevel(peak), 4)));
 
                 _writtenBytes += BufferBytes;
                 slot = (slot + 1) % BufferCount;
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // 解码进程被中止属正常停止路径
+            // 解码进程被中止属正常停止路径；其余异常绝不能静默（I-119：喂料线程被吞掉后播几秒就没声）。
+            if (!_stopping)
+            {
+                lock (_stderr)
+                {
+                    if (_stderr.Length < 4000) _stderr.AppendLine("feeder: " + ex.GetType().Name + ": " + ex.Message);
+                }
+                LiteCut.App.App.Log.Error("audio-feeder-failed", ("exception", ex.GetType().Name), ("message", ex.Message));
+            }
         }
         finally
         {

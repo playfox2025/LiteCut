@@ -55,5 +55,21 @@ public static class PlaybackTests
             Check.Equal(30, ProxyService.NormalizeFps(0), "非法帧率回默认 30");
             Check.Equal(120, ProxyService.NormalizeFps(120), "120 帧率可用");
         });
+
+        TestRunner.Add("playback: PCM 峰值遇到 -32768 不抛异常，满幅归一化封顶 1（I-119 回归）", () =>
+        {
+            // 旧写法 Math.Abs((short)short.MinValue) 会抛 OverflowException，喂料线程被 catch 吞掉后静默退出
+            Check.Throws<OverflowException>(() => Math.Abs((short)-32768), "旧写法确实会抛");
+            var pcm = new byte[] { 0x00, 0x80, 0x00, 0x00 }; // 小端 -32768 与 0
+            Check.Equal(32768, PcmLevels.PeakSample(pcm), "-32768 取绝对值 32768");
+            Check.Equal(1.0, PcmLevels.PeakLevel(32768), "满幅归一化为 1，不超过 1");
+            Check.Equal(32767, PcmLevels.PeakSample(new byte[] { 0xFF, 0x7F }), "32767 原值");
+            Check.Equal(32767, PcmLevels.PeakSample(new byte[] { 0x01, 0x00, 0xFF, 0x7F }), "多个采样取最大绝对值");
+            Check.Equal(-1, (int)unchecked((short)0xFFFF), "-1 采样（0xFFFF）解析正确");
+            Check.Equal(32768, PcmLevels.PeakSample(new byte[] { 0xFF, 0xFF, 0x00, 0x80 }), "混合正负采样取绝对值最大");
+            Check.Equal(0, PcmLevels.PeakSample(new byte[] { 0, 0, 0, 0 }), "静音峰值为 0");
+            Check.Equal(0, PcmLevels.PeakSample(ReadOnlySpan<byte>.Empty), "空输入不越界");
+            Check.True(PcmLevels.PeakLevel(16384) is > 0.499 and < 0.501, "半幅约 0.5");
+        });
     }
 }

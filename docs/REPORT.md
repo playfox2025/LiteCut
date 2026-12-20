@@ -212,3 +212,12 @@ dotnet run --project tests\LiteCut.Tests -c Release   # 全量测试
 - 期间修掉 3 个真机暴露的问题：I-115 选择不跟随目标轨；I-116 TimelineControl.StatusMessage 未订阅（轨道头等提示不显示）；I-117 旧工程轨道行序非 PR 叠放序（用户问「为什么V1在V2上边？」）。修复后全量 **112/112**（3.4s），构建 0 警告。
 - 最终产物（重打）：绿色包 99,427,946 B（94.8 MB，SHA256 `df5bb4a5b50ebc9393058fddd09084ecd8933fa2734ef5c6b0deea3da9243854`），安装程序 69,706,403 B（66.5 MB，SHA256 `6a4af9b23e226cc7a51fecaaf1c94e43d5283c5fe7cbea1dabffd4ae69ce9f9e`）；冷启动 1229/930/855 ms（max 1229），空闲 WS 168.3 MB / Private 129.3 MB；`dist\SHA256SUMS.txt` 同步，并已重装。
 - 仍未完成：T15/T18 剩余真机项、I-104 清缓存。
+
+## v0.9.1（2026-12-20）— GitHub #3：播放音频截断（I-119）
+
+- 用户 2026-12-19 提了三条 issue：#3 播放约 10 秒后音频突然截断无声（视频同时停住）；#2 与 #1（同文重复）导入慢、4K 首播顿挫、疑似音画不同步。本轮处理 #3。
+- 根因：`AudioPlayer.Feed` 的 `Math.Abs((short)…)` 在 PCM 采样为 `short.MinValue`（-32768）时抛 `OverflowException`，被 `catch {}` 静默吞掉 → 喂料线程退出；16,384 B 缓冲（85.33 ms/块 @48 kHz·立体声·16 bit）播完即无声。首个 -32768：4K 源 2.8413 s（第 34 块）、MP3 源 13.5444 s。日志里 `audioPosUs` 全部停在缓冲整数倍（2.816 s / 0.8533 s / 0.256 s / 1.024 s / 1.109 s / 6.4 s）与之一一对应。
+- 修复：新增 Core `PcmLevels.PeakSample/PeakLevel`（int 提升、封顶 1.0）；`AudioPlayer.Feed` 改用之；catch 不再静默，写 `audio-feeder-failed` 并把原因注入 `LastError`；2 s 槽位超时记 `audio-feeder-stalled`；新增回归测试。
+- 验证：构建 0 警告；测试 **113/113**；真 `AudioPlayer` 复现台修前 2.816 s 停 → 修后 4K 20.21 s、MP3 跨 13.54 s 命中点 20.04 s、MP3 从 17 s 起播 6.21 s。
+- 产物：`dist\LiteCut-v0.9.1-win-x64-green.zip` 99,428,319 B / 94.8 MB（SHA256 `7c6340f3925ba47d84945ebd1a304bfdd1e50f66953c68a1cb718c33cfb804fe`）；`dist\LiteCut-v0.9.1-win-x64-setup.exe` 69,707,672 B / 66.5 MB（SHA256 `9a8d93349004b4027628f66f32d9363b873ae6d2d5e3e5417cf5ace8e83a56db`）；发布 exe FileVersion 0.9.1.0、ProductVersion v0.9.1；冷启动 1904 / 871 / 857 ms（max 1904），空闲 WS 164.4 MB / Private 127.3 MB；`dist\SHA256SUMS.txt` 同步。
+- 未做：桌面安装版 GUI 手测（等用户）、T15/T18 旧遗留、导入性能（#1/#2 已合并到 #2 跟踪）。

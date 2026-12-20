@@ -462,3 +462,18 @@
 - **22:44 Roll（Alt+拖 B/C 交界）真机通过**：V1 B.mp4/C.mp4 交界 3,000,000us 处按 Alt 从 x=448 拖到 x=470（+22px≈+199,996us），Ctrl+S 后 JSON：B.mp4[start=2,000,000 dur=1,199,998 src=0 end=3,199,998]；C.mp4[start=3,199,998 dur=633,297 src=233,331 end=3,833,295]（原 C src=33,333），A 不变，尾部仍 3,833,295（总时长不变）。Roll 后状态栏文字仍是「滑动需要左右紧邻的剪辑」(推测 Roll 提交后沿用的提示文案，仅观感；不改)。证据 alpha40-verify/k6-roll-attempt.png。
 - **22:44 Q（波纹修剪上一编辑点到播放头）真机通过**：把 LiteCut 窗口线程键盘布局再切到 en-IE 后，ruler 点窗口内 (402,534) → 时间码 00:00:02:18（JSON playhead=2,633,307us）；按 Q → 状态「波纹修剪：上一编辑点到播放头」；Ctrl+S 后 JSON：A[0,2,000,000]；B.mp4[start=2,000,000 dur=566,691 src=633,307 end=2,566,691]；C.mp4[start=2,566,691 dur=633,297 src=233,331 end=3,199,988]；总尾 3,833,295→3,199,988（缩短 633,307）。事后布局已还原 0x08040804。
 - 仍留待下轮/用户明确：Speed≠1 提示（A10 无 UI 设置入口，只有测试覆盖）、T15 待复核项、卸载、快捷方式图标（清缓存只验了安装文件夹）。
+## 2026-12-20 I-119 已解决：播放中音频突然截断（GitHub #3）— PCM 峰值遇到 -32768 抛 OverflowException，喂料线程被静默吞掉
+
+- **反馈**：GitHub #3（2026-12-19 15:53 用户提）「约 10 秒后音频突然截断无声，视频也同时停住（疑似固定时长/缓冲上限）」。
+- **根因**：`AudioPlayer.Feed` 统计 PCM 峰值时写的是 `Math.Abs((short)(_readBuffer[i] | (_readBuffer[i + 1] << 8)))`。16 bit PCM 的合法采样 `short.MinValue`（-32768）会让 `Math.Abs(short)` 抛 `OverflowException`；外层 `catch { }` 以「解码进程被中止属正常停止路径」为由把异常静默吞掉，喂料线程退出（`_eof=true`），waveOut 队列里剩下的缓冲播完就再也没声音。播放头由墙钟驱动（`PlaybackController.OnTick`: `elapsed = Math.Max(clockUs, audioUs)`），所以音频停了之后时间轴/预览照常前进，并非 10 秒固定寿命。
+- **证据**：
+  - 桌面版日志 `C:\Users\Administrator\Desktop\LiteCut\Config\logs\app-20261219.log`：`playback-stop` 的 `audioPosUs` 多次停在 16,384 B 缓冲（48 kHz 立体声 16 bit = 85,333 µs/块）的整数倍：4K 源从 0 起播 → 2,816,000 µs（33 块，2.816 s）；其余会话 853,333 / 256,000 / 1,024,000 / 1,109,333 / 6,400,000 µs 等。
+  - 用相同 ffmpeg 命令导出的 PCM 扫 -32768 采样：4K 源（`.tmp\repro-real\pcm4k.s16`）首个在 2.8413 s（第 34 块，编号 33，正好写完 33 块后命中）；MP3 源（`pcm_mp3.s16`）首个在 13.5444 s；从 17.000340 s 起播 → 0.280 s 后命中 = 3 块 = 256,000 µs（与日志一致）。
+  - 真代码复现台 `.tmp\repro-real`（引用真实 `AudioPlayer`/`PlaybackController`，不走 MainWindow）：修前 4K 从 0 播 10 s 时 audioPos 停在 2,816,000 µs、`LastError` 空、日志无任何报错。
+- **修复**：
+  - 新增 `src\LiteCut.Core\Media\PcmLevels.cs`：`PeakSample(ReadOnlySpan<byte>)` 先把 short 提升为 int 再 `Math.Abs`（-32768 → 32768）；`PeakLevel(int)` 归一化并 `Math.Min(1.0, …)` 封顶。
+  - `AudioPlayer.Feed` 改用 `PcmLevels`；`catch (Exception ex)` 非停止状态下写 `audio-feeder-failed`（exception/message），并把 `feeder: 类型: 消息` 追加进 `_stderr`（`LastError` → `playback-stop` 的 `audioErr`）；槽位等待 >2 s 退出时记 `audio-feeder-stalled`。
+  - 测试 `PlaybackTests`：「playback: PCM 峰值遇到 -32768 不抛异常，满幅归一化封顶 1（I-119 回归）」（确认旧写法抛 OverflowException；-32768→32768、封顶 1、多采样/负采样/静音/空输入）。
+- **验证**：`dotnet build LiteCut.slnx -c Release` 0 警告 0 错误；全量 **113/113**（3.4–4.0 s）；复现台修后：4K 从 0 播 20.25 s → audioPos 20.209 s、peak 1.0000、无 `audio-feeder-failed`；MP3 从 17.000340 s 播 6.25 s → 6.208 s；MP3 从 0 播 20.09 s（跨过 13.54 s 命中点）→ 20.044 s。发版 v0.9.1。
+- **未验证/未做**：没在桌面安装版 GUI 里手工点播（安装副本仍是 v0.9.0，等用户确认后再装）；#3 里「视频也同时停住」未复现到独立根因（墙钟驱动，预览泵与音频无关；待用户用 v0.9.1 复测）。
+- **其他 issue**：#1 与 #2 是同一份内容的重复提交（导入 4 分钟 2K 需 ~2 分钟、4K 导入后首播卡顿、疑似音画不同步）；本轮只做去重与初步分析，未改导入/代理代码（记录为 I-120 待办）。

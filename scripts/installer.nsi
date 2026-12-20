@@ -6,10 +6,10 @@ SetCompressor /SOLID lzma
 SetCompressorDictSize 32
 
 !ifndef VERSION
-!define VERSION "v0.9.0"
+!define VERSION "v0.9.1"
 !endif
 !ifndef OUT_FILE
-!define OUT_FILE "dist\LiteCut-v0.9.0-win-x64-setup.exe"
+!define OUT_FILE "dist\LiteCut-v0.9.1-win-x64-setup.exe"
 !endif
 !ifndef PUBLISH_DIR
   !define PUBLISH_DIR ".tmp\publish"

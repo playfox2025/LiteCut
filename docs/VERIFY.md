@@ -388,3 +388,18 @@ T15 真机已验（2026-12-16，用户授权自动操作与截图；程序取 `.
 - 追加修复（I-115 选择跟随目标轨 / I-116 Timeline.StatusMessage 订阅 / I-117 轨道显示序归一化）后：构建 0 警告、测试 **112/112**（3.4 s）、重新打包：绿色包 99,427,946 B（SHA256 `df5bb4a5b50ebc9393058fddd09084ecd8933fa2734ef5c6b0deea3da9243854`）、安装程序 69,706,403 B（SHA256 `6a4af9b23e226cc7a51fecaaf1c94e43d5283c5fe7cbea1dabffd4ae69ce9f9e`）、冷启动 1229/930/855 ms（max 1229）、空闲 WS 168.3 / Private 129.3 MB；SHA256SUMS 已同步；已重装到同一目录。
 - I-104 图标缓存：仍未清（需用户明确授权再动 Explorer）。
 - GitHub：用户已确认 `LiteCut` 公开仓库；推送结果见仓库根/REPORT。
+
+## T19  v0.9.1 播放音频截断修复（I-119 / GitHub #3）（2026-12-20）
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 构建/测试 | 通过 | `dotnet build LiteCut.slnx -c Release` 0 警告 0 错误；`dotnet run --project tests\LiteCut.Tests -c Release` **113/113**（3.4 s），新增 PCM 峰值回归用例 |
+| 根因确认（真代码复现台，修前） | 通过 | 4K 从 0 播 10 s：audioPos 停在 2,816,000 µs（33×16 KiB 缓冲）；`LastError` 空、日志无异常 → 与桌面日志一致 |
+| 修后：4K 从 0 播 20 s | 通过 | audioPos 20,209,270 µs、peak 1.0000、日志无 `audio-feeder-failed` |
+| 修后：MP3 从 17.000340 s 播 6 s | 通过 | audioPos 6,207,958 µs（修前 256,000 µs） |
+| 修后：MP3 从 0 播 20 s（跨 13.54 s 命中点） | 通过 | audioPos 20,044,250 µs |
+| 打包 | 通过 | 绿色包 99,428,319 B（SHA256 `7c6340f3925ba47d84945ebd1a304bfdd1e50f66953c68a1cb718c33cfb804fe`）、安装程序 69,707,672 B（SHA256 `9a8d93349004b4027628f66f32d9363b873ae6d2d5e3e5417cf5ace8e83a56db`）、SHA256SUMS 同步；冷启动 1904 / 871 / 857 ms（max 1904）；空闲 WS 164.4 MB / Private 127.3 MB |
+| 桌面安装版 GUI 手测 | **未做** | 安装副本仍 v0.9.0；等用户在场/许可后再装 v0.9.1 并点播 4K/MP3 复核 |
+| 安装/卸载 | **未做** | 同上 |
+
+复现台：`.tmp\repro-real`（`repro-real.csproj` 引用 `src\LiteCut.App\LiteCut.App.csproj` 真实代码；`Program.cs` 用 `AudioPlayer.TryStart` / `PlaybackVideoPump` + 反射注入 `App.Paths/Log`；测试时把设备音量置 0 静音）。PCM 扫描文件 `pcm4k.s16` / `pcm_mp3.s16` 同目录。

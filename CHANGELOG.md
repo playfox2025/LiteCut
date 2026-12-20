@@ -1,8 +1,21 @@
 # 更新日志（CHANGELOG）
 
-LiteCut 发布记录。版本号规则：**正式版 v1.0.0 留到 Android 手机版发布之后**；当前为正式版前的稳定版 **v0.9.0**。
+LiteCut 发布记录。版本号规则：**正式版 v1.0.0 留到 Android 手机版发布之后**；当前为正式版前的稳定版 **v0.9.1**。
 产物与校验和见 `dist\SHA256SUMS.txt`；每版的证据、根因与验证步骤见 `docs\REPORT.md`、`docs\VERIFY.md`、`issues.md`。
 
+## v0.9.1 — 2026-12-20
+
+修复 GitHub #3 反馈的「播放中音频突然截断」，并补齐播放喂料线程的故障日志。
+
+### Fixed
+- **I-119（GitHub #3）**：播放中音频突然无声。`AudioPlayer.Feed` 统计 PCM 峰值时对 `short.MinValue`（-32768，16 bit PCM 合法采样）调用 `Math.Abs((short)…)` 抛 `OverflowException`，被外层 `catch {}` 静默吞掉 → 喂料线程退出，waveOut 队列播完即无声（播放头由墙钟驱动，预览仍前进，所以并非 10 秒固定寿命）。4K 源首个 -32768 在 2.841 s（第 34 个 16 KiB 缓冲），MP3 源在 13.544 s。改用 `PcmLevels.PeakSample`（先提升 int 再取绝对值）+ `PcmLevels.PeakLevel`（归一化封顶 1）。
+- 喂料线程异常不再静默：非停止状态下写 `audio-feeder-failed` 日志并把 `feeder: 类型: 消息` 追加进 `LastError`（随 `playback-stop` 的 `audioErr` 落盘）；槽位等待超 2 s 退出记 `audio-feeder-stalled`。
+
+### 实测（2026-12-20）
+- 构建 0 警告 0 错误；全量测试 **113/113** 通过（约 3.4 s；新增 PCM 峰值回归用例）。
+- 真 `AudioPlayer` 复现台 `.tmp\repro-real`：修前 4K 从 0 播到 2.816 s 停；修后 4K 从 0 播 20 s → audioPos 20.21 s、峰值 1.0；MP3 从 17.000340 s 播 6 s → 6.21 s（修前 0.256 s）；MP3 从 0 播 20 s（跨 13.54 s 命中点）→ 20.04 s。
+- 绿色包 `LiteCut-v0.9.1-win-x64-green.zip` 99,428,319 B（94.8 MB）；安装程序 `LiteCut-v0.9.1-win-x64-setup.exe` 69,707,672 B（66.5 MB）；冷启动 1904 / 871 / 857 ms（max 1904 < 2 s）；空闲 WorkingSet 164.4 MB / Private 127.3 MB（< 300 MB）。
+- **未做**：桌面安装版 GUI 手测（安装副本仍 v0.9.0，等用户确认后再装）。
 ## v0.9.0 — 2026-12-19
 
 正式版前的稳定版，冻结 PR 编辑手感（阶段 B）并做发布工程化。
