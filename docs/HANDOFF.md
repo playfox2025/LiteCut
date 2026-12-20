@@ -78,6 +78,7 @@ pwsh -NoProfile -File scripts\make-installer.ps1 -Version v0.9.1-12201505   # �
    - v0.9.1 时 `git push origin v0.9.1` 经本地代理连续 502（`main` 推送正常），改走 REST：`POST /git/tags`（tag、message、object=main commit sha、type=commit）→ `sha`；`POST /git/refs`（ref=`refs/tags/v0.9.1`、sha=tag object）→ 建好远端 annotated tag；随后正常建 Release 即可。`uploads.github.com` 上传附件走 PowerShell `Invoke-RestMethod -InFile` 正常。
 4. 可选：PATCH 仓库 description/homepage/topics（`v0.9.0` 已设置：描述含中英、topics 8 个）。
 5. 发完在 `.out\evidence` 留新版本截图（README 图来自 v0.9.0 安装版的「演示工程」），并同步 README 的版本/特性描述。
+6. **Release 留存规矩（用户 2026-12-20 定）**：**稳定版全部保留**（正式 Release，`prerelease:false`，含 `-MMDDHHMM` 小修复版，不删旧稳定版）；**测试版以后如有上传，只保留最新 3 版** —— 每发一个新测试版就把第 4 个及更旧的测试版（Release 连同附件）删掉，git tag / 提交历史不动。测试版发布时在 GitHub Release 标 `prerelease:true`（版本名/说明里写明测试版），以便与稳定版区分、按此规则清理。
 
 ## 5. 已知遗留 / 可继续做的事（按优先级）
 
