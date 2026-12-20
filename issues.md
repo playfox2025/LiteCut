@@ -477,3 +477,20 @@
 - **验证**：`dotnet build LiteCut.slnx -c Release` 0 警告 0 错误；全量 **113/113**（3.4–4.0 s）；复现台修后：4K 从 0 播 20.25 s → audioPos 20.209 s、peak 1.0000、无 `audio-feeder-failed`；MP3 从 17.000340 s 播 6.25 s → 6.208 s；MP3 从 0 播 20.09 s（跨过 13.54 s 命中点）→ 20.044 s。发版 v0.9.1。
 - **未验证/未做**：没在桌面安装版 GUI 里手工点播（安装副本仍是 v0.9.0，等用户确认后再装）；#3 里「视频也同时停住」未复现到独立根因（墙钟驱动，预览泵与音频无关；待用户用 v0.9.1 复测）。
 - **其他 issue**：#1 与 #2 是同一份内容的重复提交（导入 4 分钟 2K 需 ~2 分钟、4K 导入后首播卡顿、疑似音画不同步）；本轮只做去重与初步分析，未改导入/代理代码（记录为 I-120 待办）。
+## 2026-12-20 I-121 已解决：按下播放后 2580×1080 画面瞬间缩小（帧泵把画面补边成 16:9 后被当成素材比例）
+
+- **反馈**：用户在桌面版 v0.9.1 导入 `Replay 2026-11-14 10-30-59.mp4`（2580×1080，序列自动取素材尺寸 2580×1080），暂停预览正常；一按播放，画面立刻缩成中间一块、上下留黑（用户截图 1280×820：预览面板约 652 px 宽，暂停时画面铺满，播放中画面只有约 478×198）。
+- **根因**：暂停静帧由 `FrameService.ExtractAsync` 生成：`scale={width}:{height}:force_original_aspect_ratio=decrease`（无补边），PNG 宽高比就是素材的 2580:1080 = 2.389，`PreviewSurface.OnRender` 用 `LayerGeometry.Fit(seq.Width, seq.Height, bmp.PixelWidth, bmp.PixelHeight)` 得 2579×1080，铺满舞台。播放时由 `PlaybackVideoPump` 出帧，画布尺寸来自 `MainWindow.PumpSize()`（中/自动档固定 1280×720），`VideoPumpPolicy.BuildArgs` 的滤镜是 `scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2` → 21:9 的画面被补边成 16:9 的 1280×720 位图（实际内容只在中间 1280×536）。`PreviewSurface` 只认位图自身的 `PixelWidth/PixelHeight`（16:9），`Fit(2580, 1080, 1280, 720)` 得 1920×1080 —— 比暂停时的 2579×1080 小 25%（1920/2579 = 0.744），位图里还套着一层补边黑条。所以「一按播放瞬间缩小」。
+- **修复**（v0.9.2）：
+  - `src\LiteCut.Core\Media\VideoPumpPolicy.cs` 新增 `FitFrameSize(int width, int height, int contentWidth, int contentHeight)`：按素材宽高比对泵画布上限（中 1280×720 / 高 1920×1080 / 低 854×480）等比适配并取偶数，例：2580×1080 → 1280×536（中）、1920×804（高）、854×356（低）。`BuildArgs` 的 `scale`/`pad` 保持原样（1:1 无旋转时 pad 为空操作；旋转素材仍由 pad 保证输出字节数 = w×h×4 不变）。
+  - `src\LiteCut.App\MainWindow.xaml.cs`（`EnsurePlaybackVideo` 内）：原 `var (width, height) = PumpSize();` 改为 `var (maxWidth, maxHeight) = PumpSize(); var (width, height) = VideoPumpPolicy.FitFrameSize(maxWidth, maxHeight, video.Asset?.Width ?? 0, video.Asset?.Height ?? 0);`；`PlaybackVideoPump` 输出帧随之 1280×536，`Fit(2580, 1080, 1280, 536)` = 2579×1080，与暂停一致；未知尺寸退回原画布。
+  - 测试 `tests\LiteCut.Tests\PlaybackTests.cs` 新增「playback: 帧泵画布按素材比例适配，不把 21:9 补成 16:9（I-121 回归）」（中/高/低档、竖屏 1080×1920 → 404×720、标准 16:9 不变、未知尺寸兜底、奇数取偶、`BuildArgs` 含 `pad=1280:536`）。
+  - `scripts\make-package.ps1`：打包后测量前先检测是否已有 LiteCut 运行（单实例互斥会让测量进程秒退、白等 20 s），有则跳过冷启动/内存并警告，`-MeasureOnly` 可补测。
+- **验证**：
+  - `dotnet build LiteCut.slnx -c Release` 0 警告 0 错误；全量 **114/114** 通过（3.7 s）。
+  - 真实 ffmpeg 8.0.1 在源 `-ss 50` 取 1 帧 rawvideo：新画布 1280×536（2,744,320 B = 1280×536×4），内容行 0..535 铺满整帧；旧画布 1280×720（3,686,400 B）内容只在行 92..627，上下黑条。暂停静帧 PNG（652×324 decrease）= 652×273（2.388）。新泵帧宽高比 1280/536 = 2.388 ✓。
+  - 真 `PlaybackVideoPump` 冒烟（`.tmp\i121-verify\pumpcheck`，项目引用真实 App 工程）：从 50 s 起播，520 ms 内收到 8 帧，全部 1280×536，按 30 fps 节拍到达，无 stderr。
+  - 真实 `LayerGeometry.Fit`：暂停（舞台 2580×1080、位图 652×273）→ 2579.3×1080.0 @(0.3,0)；修后泵帧（1280×536）→ 2579.1×1080.0 @(0.4,0)；修前（1280×720）→ 1920.0×1080.0 @(330,0)。修后暂停/播放几何一致。
+  - 打包：绿色包 `dist\LiteCut-v0.9.2-win-x64-green.zip` 99,428,550 B（94.8 MB，SHA256 `69dc82e182045bfebc70a90b8f78216a23de2360d3a5e2fe4d436a7d8c6540fb`）；安装程序 `dist\LiteCut-v0.9.2-win-x64-setup.exe` 69,697,051 B（66.5 MB，SHA256 `00ab4a391507c6a686a2235012fdd73b9fec21bcc18d12efa10e94272be6d741`）；`dist\SHA256SUMS.txt` 已同步。publish exe FileVersion 0.9.2.0、ProductVersion v0.9.2+1833ef8；publish 的 LiteCut.Core.dll / LiteCut.dll 均含 `FitFrameSize`。
+  - 冷启动/内存实测：**未测** —— 打包时用户自己的 LiteCut 正在运行（PID 32200，`Desktop\新建文件夹\LiteCut.exe`），`make-package.ps1` 按新加的检测跳过测量；`-MeasureOnly` 验证输出跳过警告、exit 0。
+- **未验证/未做**：没在桌面安装版点播 v0.9.2 复核（用户机器上 `Desktop\新建文件夹` 是用户自己更新到的 v0.9.1，仍在运行；等用户关闭后装 v0.9.2 复测）；竖屏/4:3/16:9 只做单测，未逐一真机看；#1/#2（I-120 导入/代理/首播卡顿）本轮未动。

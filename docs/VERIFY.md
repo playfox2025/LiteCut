@@ -403,3 +403,18 @@ T15 真机已验（2026-12-16，用户授权自动操作与截图；程序取 `.
 | 安装/卸载 | **未做** | 同上 |
 
 复现台：`.tmp\repro-real`（`repro-real.csproj` 引用 `src\LiteCut.App\LiteCut.App.csproj` 真实代码；`Program.cs` 用 `AudioPlayer.TryStart` / `PlaybackVideoPump` + 反射注入 `App.Paths/Log`；测试时把设备音量置 0 静音）。PCM 扫描文件 `pcm4k.s16` / `pcm_mp3.s16` 同目录。
+## T20  v0.9.2 播放画面缩小修复（I-121）（2026-12-20）
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 构建/测试 | 通过 | `dotnet build LiteCut.slnx -c Release` 0 警告 0 错误；`dotnet run --project tests\LiteCut.Tests -c Release` **114/114**（3.7 s），新增 `FitFrameSize` 回归用例 |
+| 根因 | 已确认 | 暂停静帧走 `FrameService.ExtractAsync`（`force_original_aspect_ratio=decrease` 无 pad，位图 2.389:1）；播放帧走 `VideoPumpPolicy.BuildArgs`（`scale=1280:720:…decrease,pad=1280:720:…`，位图 16:9）→ `PreviewSurface` 按位图尺寸 `LayerGeometry.Fit`：暂停 2579×1080、播放 1920×1080（小 25%，内层实际内容 1280×536 再小） |
+| 修复后几何 | 通过 | 真 `PlaybackVideoPump`（引用真实 App 程序集）在 `Replay 2026-11-14 10-30-59.mp4` 50 s 起播：520 ms 内 8 帧、全部 1280×536、按 30 fps 节拍、无 stderr；`LayerGeometry.Fit(2580,1080,1280,536)=2579.1×1080.0`；修前 1280×720 → 1920.0×1080.0 |
+| 帧内容 | 通过 | 真实 ffmpeg 8.0.1 取 1 帧 rawvideo：新画布 1280×536（2,744,320 B）内容行 0..535 铺满；旧画布 1280×720（3,686,400 B）内容仅行 92..627（上下黑条）；暂停 PNG 652×273 |
+| 单测边界 | 通过 | 中档 1280×536 / 高档 1920×804 / 低档 854×356 / 竖屏 1080×1920 → 404×720 / 16:9 源 1280×720 不变 / 未知尺寸兜底 / 奇数取偶 / `BuildArgs` 含 `pad=1280:536` |
+| 打包 | 通过 | 绿色包 99,428,550 B（SHA256 `69dc82e182045bfebc70a90b8f78216a23de2360d3a5e2fe4d436a7d8c6540fb`）、安装程序 69,697,051 B（SHA256 `00ab4a391507c6a686a2235012fdd73b9fec21bcc18d12efa10e94272be6d741`）、`dist\SHA256SUMS.txt` 已同步并逐行 `Get-FileHash` 对上；publish exe FileVersion 0.9.2.0、ProductVersion v0.9.2+1833ef8；publish DLL 含 `FitFrameSize` |
+| 冷启动 / 空闲内存 | **未测** | 打包时用户自己的 LiteCut 正在运行（PID 32200）→ 新加的检测跳过并警告；`-MeasureOnly` 同机验证 exit 0 + 警告；用户关闭后 `pwsh -File scripts\make-package.ps1 -MeasureOnly` 补测 |
+| 桌面安装版 GUI 复测（播放后画面是否不再缩小） | **未做** | `Desktop\新建文件夹` 副本是用户自己更新的 v0.9.1 且正运行；等用户装 v0.9.2 后按「暂停看尺寸 → 播放看尺寸应一致」复核 |
+| 安装/卸载 | **未做** | 同上 |
+
+复现台：`.tmp\i121-verify\pumpcheck`（`pumpcheck.csproj` ProjectReference `src\LiteCut.App\LiteCut.App.csproj`；`Program.cs` 调真实 `PlaybackVideoPump` 与 `LayerGeometry.Fit`）。原始帧 `new_1280x536.raw` / `old_1280x720.raw` 与暂停样张 `paused_652x324.png` 同目录（`.tmp` 不入库）。

@@ -1,7 +1,21 @@
 # 更新日志（CHANGELOG）
 
-LiteCut 发布记录。版本号规则：**正式版 v1.0.0 留到 Android 手机版发布之后**；当前为正式版前的稳定版 **v0.9.1**。
+LiteCut 发布记录。版本号规则：**正式版 v1.0.0 留到 Android 手机版发布之后**；当前为正式版前的稳定版 **v0.9.2**。
 产物与校验和见 `dist\SHA256SUMS.txt`；每版的证据、根因与验证步骤见 `docs\REPORT.md`、`docs\VERIFY.md`、`issues.md`。
+
+## v0.9.2 — 2026-12-20
+
+修复用户反馈的「按下播放后 2580×1080 画面瞬间缩小」（I-121）。
+
+### Fixed
+- **I-121**：暂停预览走 `FrameService.ExtractAsync`（`scale=W:H:force_original_aspect_ratio=decrease`，无补边），位图就是素材比例（2580:1080 = 2.389）；播放帧走 `VideoPumpPolicy.BuildArgs` 的固定 1280×720 画布并被 `pad=` 补成 16:9，`PreviewSurface.OnRender` 按位图的 `PixelWidth/PixelHeight` 调 `LayerGeometry.Fit`，暂停得 2579×1080、播放只得 1920×1080（宽度小 25%，且补边位图里实际内容只有 1280×536）。新增 `VideoPumpPolicy.FitFrameSize(width, height, contentWidth, contentHeight)` 按素材比例适配泵画布上限并取偶数（中 1280×536 / 高 1920×804 / 低 854×356；竖屏 1080×1920 → 404×720；16:9 源不变；未知尺寸兜底 = 原上限），`MainWindow.EnsurePlaybackVideo` 改用之；`BuildArgs` 的 scale/pad 不变。
+- 打包脚本 `scripts\make-package.ps1`：测量前检测到 LiteCut 已在运行（单实例互斥会让测量进程秒退）时跳过冷启动/内存实测并警告，关闭实例后可 `-MeasureOnly` 补测。
+
+### 实测（2026-12-20）
+- 构建 0 警告 0 错误；全量测试 **114/114** 通过（3.7 s；新增 I-121 回归）。
+- 真实 ffmpeg 8.0.1：旧画布 1280×720 内容只在行 92..627（上下黑条）；新画布 1280×536 内容行 0..535 铺满。真 `PlaybackVideoPump`（引用真实 App 程序集）50 s 起播 520 ms 内 8 帧 1280×536、30 fps 节拍、无 stderr。真实 `LayerGeometry.Fit`：暂停 2579.3×1080，修后播放 2579.1×1080（修前 1920×1080）。
+- 绿色包 `LiteCut-v0.9.2-win-x64-green.zip` 99,428,550 B（94.8 MB）；安装程序 `LiteCut-v0.9.2-win-x64-setup.exe` 69,697,051 B（66.5 MB）；`dist\SHA256SUMS.txt` 已同步。
+- **未测**：冷启动/内存（打包时用户自己的 LiteCut 正运行，脚本按检测跳过）；桌面安装版 GUI 复测等用户装 v0.9.2。
 
 ## v0.9.1 — 2026-12-20
 

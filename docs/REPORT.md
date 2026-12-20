@@ -221,3 +221,11 @@ dotnet run --project tests\LiteCut.Tests -c Release   # 全量测试
 - 验证：构建 0 警告；测试 **113/113**；真 `AudioPlayer` 复现台修前 2.816 s 停 → 修后 4K 20.21 s、MP3 跨 13.54 s 命中点 20.04 s、MP3 从 17 s 起播 6.21 s。
 - 产物：`dist\LiteCut-v0.9.1-win-x64-green.zip` 99,428,319 B / 94.8 MB（SHA256 `7c6340f3925ba47d84945ebd1a304bfdd1e50f66953c68a1cb718c33cfb804fe`）；`dist\LiteCut-v0.9.1-win-x64-setup.exe` 69,707,672 B / 66.5 MB（SHA256 `9a8d93349004b4027628f66f32d9363b873ae6d2d5e3e5417cf5ace8e83a56db`）；发布 exe FileVersion 0.9.1.0、ProductVersion v0.9.1；冷启动 1904 / 871 / 857 ms（max 1904），空闲 WS 164.4 MB / Private 127.3 MB；`dist\SHA256SUMS.txt` 同步。
 - 未做：桌面安装版 GUI 手测（等用户）、T15/T18 旧遗留、导入性能（#1/#2 已合并到 #2 跟踪）。
+## v0.9.2（2026-12-20）— 播放画面瞬间缩小（I-121）
+
+- 用户反馈（本轮对话）：导入 2580×1080 的 Replay 源后，暂停预览铺满舞台，一按播放画面瞬间缩小并上下留黑。
+- 根因：暂停静帧（`FrameService.ExtractAsync`，`scale=W:H:force_original_aspect_ratio=decrease`，无 pad）位图是素材比例 2.389:1；播放帧（`VideoPumpPolicy.BuildArgs`，`scale=1280:720:…decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2`）被补成 16:9 位图。`PreviewSurface.OnRender` 用 `LayerGeometry.Fit(seq.W, seq.H, bmp.PixelWidth, bmp.PixelHeight)`，于是暂停 2579×1080、播放 1920×1080（宽度小 25%，且 16:9 位图内实际内容只有 1280×536）。
+- 修复：`VideoPumpPolicy.FitFrameSize(width, height, contentWidth, contentHeight)` 按素材比例把泵画布上限适配成偶数尺寸（中 1280×536 / 高 1920×804 / 低 854×356；竖屏 1080×1920 → 404×720；16:9 不变；未知尺寸兜底 = 原上限）；`MainWindow.EnsurePlaybackVideo` 先用 `PumpSize()` 取上限再 `FitFrameSize(maxWidth, maxHeight, video.Asset?.Width ?? 0, video.Asset?.Height ?? 0)` 传给 `StartPlaybackVideo`；`BuildArgs` 的 scale/pad 不变（pad 补边对 1:1 素材是空操作，旋转素材仍保住固定字节数）。`PlaybackTests` 新增 I-121 回归。另 `make-package.ps1` 加运行中实例检测（跳过测量并警告）。
+- 验证：构建 0 警告；测试 **114/114**（3.7 s）；真实 ffmpeg 取帧旧画布 1280×720 内容仅行 92..627、新画布 1280×536 内容行 0..535 铺满；真 `PlaybackVideoPump` 冒烟 520 ms 内 8 帧 1280×536 无 stderr；真实 `LayerGeometry.Fit`：暂停 2579.3×1080、修后播放 2579.1×1080、修前 1920×1080。
+- 产物：`dist\LiteCut-v0.9.2-win-x64-green.zip` 99,428,550 B / 94.8 MB（SHA256 `69dc82e182045bfebc70a90b8f78216a23de2360d3a5e2fe4d436a7d8c6540fb`）；`dist\LiteCut-v0.9.2-win-x64-setup.exe` 69,697,051 B / 66.5 MB（SHA256 `00ab4a391507c6a686a2235012fdd73b9fec21bcc18d12efa10e94272be6d741`）；发布 exe FileVersion 0.9.2.0、ProductVersion v0.9.2+1833ef8；`dist\SHA256SUMS.txt` 同步。
+- 未做：冷启动/内存实测（用户自己的 LiteCut 正在运行 → 脚本跳过；关闭后可 `-MeasureOnly` 补测）；桌面安装版 GUI 复测（等用户装 v0.9.2）；#1/#2（I-120）未动。

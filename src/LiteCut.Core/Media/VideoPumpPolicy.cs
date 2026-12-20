@@ -13,7 +13,7 @@ namespace LiteCut.Core.Media;
 /// </summary>
 public static class VideoPumpPolicy
 {
-    /// <summary>帧泵的 ffmpeg 参数（注意：不能包含 -re）。</summary>
+    /// <summary>帧泵的 ffmpeg 参数（注意：不能包含 -re）。width×height 是帧画布尺寸，调用方先用 FitFrameSize 按素材比例算好。</summary>
     public static string BuildArgs(string inputPath, long sourceUs, int width, int height, int fps)
     {
         var w = Math.Max(2, width & ~1);
@@ -21,6 +21,24 @@ public static class VideoPumpPolicy
         return $"-hide_banner -nostdin -loglevel error -ss {FormatSeconds(sourceUs)} -i \"{inputPath}\" -an " +
                $"-vf \"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2\" " +
                $"-r {fps} -f rawvideo -pix_fmt bgra pipe:1";
+    }
+
+    /// <summary>
+    /// 帧泵画布尺寸：width×height 只是画质上限，按素材宽高比例等比适配（宽高取偶）。
+    /// 2026-12-20 修复「按下播放后画面瞬间缩小」：原来固定把帧补边到 16:9 画布（1280×720 等），
+    /// PreviewSurface 按帧自身宽高做 Fit，21:9 素材一开播就被当成 16:9 缩进序列中间；
+    /// 画布按素材比例定后，暂停静帧（不补边的 PNG）与播放帧的图层边界一致。
+    /// 素材宽高未知（≤0）时退回上限本身（保持旧行为，pad 兜底保证帧字节数固定）。
+    /// </summary>
+    public static (int Width, int Height) FitFrameSize(int width, int height, int contentWidth, int contentHeight)
+    {
+        var maxW = Math.Max(2, width & ~1);
+        var maxH = Math.Max(2, height & ~1);
+        if (contentWidth <= 0 || contentHeight <= 0) return (maxW, maxH);
+        var k = Math.Min(maxW / (double)contentWidth, maxH / (double)contentHeight);
+        var w = Math.Max(2, (int)Math.Round(contentWidth * k) & ~1);
+        var h = Math.Max(2, (int)Math.Round(contentHeight * k) & ~1);
+        return (Math.Min(w, maxW), Math.Min(h, maxH));
     }
 
     public static string FormatSeconds(long us) =>

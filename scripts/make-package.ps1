@@ -14,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-$versionLabel = 'v0.9.1'
+$versionLabel = 'v0.9.2'
 $publishDir = Join-Path $root '.tmp\publish'
 $distDir = Join-Path $root 'dist'
 $zipPath = Join-Path $distDir "LiteCut-$versionLabel-win-x64-green.zip"
@@ -42,6 +42,17 @@ if (-not $MeasureOnly) {
 
     # 同时输出 exe 安装程序（NSIS 3.05，位于 .tmp\tools\nsis）
     & (Join-Path $root 'scripts\make-installer.ps1') -Version $versionLabel -Runtime $Runtime
+}
+
+# ---- 冷启动/内存测量前确认没有正在运行的 LiteCut ----
+# App.OnStartup 用单实例互斥 "LiteCut.SingleInstance.v1"：若用户正开着 LiteCut，
+# 这里新起的测量进程会立刻退出（MainWindow 永不出现 → 白等 20 s 报错），
+# 所以检测到已有实例时跳过测量，事后再用 -MeasureOnly 补测。
+$running = @(Get-Process -Name 'LiteCut' -ErrorAction SilentlyContinue)
+if ($running.Count -gt 0) {
+    $pids = ($running | ForEach-Object { $_.Id }) -join ','
+    Write-Warning "检测到 LiteCut 正在运行（PID $pids）：跳过冷启动/内存实测（单实例互斥会干扰测量）；关闭后再执行 pwsh -File scripts\make-package.ps1 -MeasureOnly 补测。"
+    return
 }
 
 # ---- 冷启动测量：3 次，取每轮 MainWindow 出现的墙钟时间 ----

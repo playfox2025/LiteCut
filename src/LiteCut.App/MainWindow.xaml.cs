@@ -1323,7 +1323,10 @@ public partial class MainWindow : Window
             StopPlaybackVideo();
             return;
         }
-        var (width, height) = PumpSize();
+        // 画质只是上限：帧画布按素材比例适配（I-121：固定 16:9 画布会把 2580×1080 等宽画幅缩成 74%）。
+        var (maxWidth, maxHeight) = PumpSize();
+        var (width, height) = VideoPumpPolicy.FitFrameSize(maxWidth, maxHeight,
+            video.Asset?.Width ?? 0, video.Asset?.Height ?? 0);
         var sourceUs = SequenceComposition.SourcePosition(video, position);
         // 同一剪辑、同一尺寸且源时间没跑偏（<300ms）才复用正在跑的泵（I-70：不要按时间重起）。
         if (_videoPump is not null && _videoPumpClipId == video.Clip.Id &&
@@ -1335,7 +1338,7 @@ public partial class MainWindow : Window
         StartPlaybackVideo(video, sourceUs, position, width, height);
     }
 
-    // 与预览画质标签对齐：高=1080p、中=720p、低=480p；代理默认 1080p30 才够给高画质抽帧。
+    // 与预览画质标签对齐：高=1080p、中=720p、低=480p；这里是上限，实际帧画布由 FitFrameSize 按素材比例适配。
     private (int Width, int Height) PumpSize() => _quality switch
     {
         PreviewQuality.High => (1920, 1080),

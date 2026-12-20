@@ -40,12 +40,12 @@ LiteCut 是一款为 Windows 打造的轻量级桌面视频剪辑器。操作逻
 
 ### 下载与安装
 
-前往 [Releases](https://github.com/playfox2025/LiteCut/releases) 下载 **LiteCut v0.9.1**：
+前往 [Releases](https://github.com/playfox2025/LiteCut/releases) 下载 **LiteCut v0.9.2**：
 
 | 文件 | 说明 |
 |---|---|
-| `LiteCut-v0.9.1-win-x64-setup.exe`（约 66.5 MB） | 安装程序，推荐 |
-| `LiteCut-v0.9.1-win-x64-green.zip`（约 94.8 MB） | 绿色包，解压即用 |
+| `LiteCut-v0.9.2-win-x64-setup.exe`（约 66.5 MB） | 安装程序，推荐 |
+| `LiteCut-v0.9.2-win-x64-green.zip`（约 94.8 MB） | 绿色包，解压即用 |
 | `SHA256SUMS.txt` | SHA-256 校验值 |
 
 **系统要求**：Windows 10 / 11 x64。两个包都是自包含发布，已带 .NET 运行时，不需要另外安装 .NET。
@@ -122,12 +122,12 @@ LiteCut is a lightweight desktop video editor for Windows with an Adobe Premiere
 
 ### Download & install
 
-Download **LiteCut v0.9.1** from [Releases](https://github.com/playfox2025/LiteCut/releases):
+Download **LiteCut v0.9.2** from [Releases](https://github.com/playfox2025/LiteCut/releases):
 
 | File | Description |
 |---|---|
-| `LiteCut-v0.9.1-win-x64-setup.exe` (about 66.5 MB) | Installer (recommended) |
-| `LiteCut-v0.9.1-win-x64-green.zip` (about 94.8 MB) | Portable package — unzip and run |
+| `LiteCut-v0.9.2-win-x64-setup.exe` (about 66.5 MB) | Installer (recommended) |
+| `LiteCut-v0.9.2-win-x64-green.zip` (about 94.8 MB) | Portable package — unzip and run |
 | `SHA256SUMS.txt` | SHA-256 checksums |
 
 **Requirements**: Windows 10 / 11 x64. Both packages are self-contained and include the .NET runtime; no separate .NET installation is needed.
