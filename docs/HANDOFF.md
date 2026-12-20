@@ -12,9 +12,9 @@ LiteCut 是用 C# / .NET 10 / WPF 写的轻量 PR 风格视频剪辑软件（只
 |---|---|
 | 版本 | `v0.9.1-12201505`（2026-12-20 发布；**小修复版** = 原版本号 `v0.9.1` + 尾缀 `-12201505`（MMDDHHMM = 12-20 15:05）；AppInfo.Version、csproj FileVersion 0.9.1.0、打包/安装脚本默认值一致；`scripts\installer.nsi` 必须保持 UTF-8 BOM） |
 | 仓库 | https://github.com/playfox2025/LiteCut （公开） |
-| main | 以 `git log` 为准；v0.9.1-12201505 代码提交 `5d56072`（fix(playback): pump frame canvas follows source aspect …），其后有本 HANDOFF 文档提交；v0.9.1 代码提交 `1d14e35`，v0.9.0 发布时 main=`5333138`。工作区干净 |
-| tag | `v0.9.1-12201505` → commit `5d56072`（annotated tag 对象 `56549b8`，本次 `git push origin v0.9.1-12201505` 一次成功）。旧 tag `v0.9.1` → `1d14e35`（tag 对象 `15e19cc`）、`v0.9.0` → `f032c57`，勿移动 |
-| Release | https://github.com/playfox2025/LiteCut/releases/tag/v0.9.1-12201505 （release id 489785408，3 附件均 state=uploaded，digest 已核对一致）；旧版 v0.9.1 id 489753222、v0.9.0 id 489174694 |
+| main | 以 `git log` 为准；v0.9.1-12201505 代码提交 `70dfadf`（fix(playback): label I-121 fix as small-fix v0.9.1-12201505 …），其后有本 HANDOFF 文档提交；v0.9.1 代码提交 `1d14e35`，v0.9.0 发布时 main=`5333138`。工作区干净 |
+| tag | `v0.9.1-12201505` → commit `70dfadf`（annotated tag 对象 `a5acd11`，`git push origin v0.9.1-12201505` 一次成功）。旧 tag `v0.9.1` → `1d14e35`（tag 对象 `15e19cc`）、`v0.9.0` → `f032c57`，勿移动；原拟 v0.9.2 的远端 tag 已撤回（本地旧 tag `v0.9.2` 可能仍在，勿推送） |
+| Release | https://github.com/playfox2025/LiteCut/releases/tag/v0.9.1-12201505 （release id 489789460，3 附件均 state=uploaded，digest 已核对一致：green zip id 909491783 / setup id 909492684 / SHA256SUMS.txt id 909493398）；旧版 v0.9.1 id 489753222、v0.9.0 id 489174694；原 v0.9.2 release 489785408 已撤回 |
 | 产物 | `dist\LiteCut-v0.9.1-12201505-win-x64-green.zip` 99,428,647 B / 94.8 MB，SHA256 `97b7f9b87b88f27291f4a2b3849a07f88597fad381ecdb713cdc9094d228f6b0`<br>`dist\LiteCut-v0.9.1-12201505-win-x64-setup.exe` 69,680,907 B / 66.5 MB，SHA256 `092dbbcc323e3c092a6233fe95cb204dfa1eb99844771e4da03208532fe1504c`<br>`dist\SHA256SUMS.txt`（331 B；文件 SHA256 `c0450e30949397697ccdca26da5b5466261df56623e851dc79cac14a10a05bf4`） |
 | 质量 | 构建 0 警告；全量测试 **114/114** 通过（~3.7 s；含真实 ffmpeg 导出/代理/波形、撤销、PR 编辑内核、序列合成、i18n 三语、皮肤 8 套、AppPaths、zh-TC 迁移、I-115/116/117、I-119、I-121 回归等） |
 | 实测 | v0.9.1-12201505 打包脚本（15:07 重打包时用户已关闭 LiteCut）：冷启动墙钟 1321 / 1116 / 1074 ms（max 1321，<2 s）；空闲 WorkingSet 163.4 MB / Private 127.8 MB（<300 MB）。Release 附件与本地 SHA256 一致 |
@@ -92,7 +92,7 @@ pwsh -NoProfile -File scripts\make-installer.ps1 -Version v0.9.1-12201505   # �
 
 ## 6. 接手第一件事
 
-1. `git -C I:\software\LiteCut status --short`、`git log --oneline -6`（应为干净的 main，v0.9.1-12201505 提交 `5d56072` 或其后继；v0.9.1 提交 `1d14e35`）—— 工作区若脏或别人动过，先看 `git diff` 再决定。
+1. `git -C I:\software\LiteCut status --short`、`git log --oneline -6`（应为干净的 main，v0.9.1-12201505 提交 `70dfadf` 或其后继；v0.9.1 提交 `1d14e35`）—— 工作区若脏或别人动过，先看 `git diff` 再决定。
 2. 看 `issues.md` 末尾（最新是 I-121 已解决 / I-120 导入性能待办）、`docs\VERIFY.md` 的 T20 / T19 / T18、`docs\REPORT.md` 末尾。
 3. 跑 `dotnet build LiteCut.slnx -c Release` 与 `dotnet run --project tests\LiteCut.Tests -c Release`，确认仍 0 警告、114/114（跑测试前别启动 LiteCut 实例；不需要联网）。
 4. 等用户新需求/反馈后，按第 3 节流程走：改 → build → 全量测试 → 打包 → 文档 → commit/push（→ Release）。
