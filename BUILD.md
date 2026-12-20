@@ -24,7 +24,7 @@ dotnet run --project tests\LiteCut.Tests -c Release
 
 - 测试是自写的 mini 测试框架（`tests\LiteCut.Tests\TestRunner.cs`），**不要加 `--nologo`**（会被当成过滤词）。
 - 测试夹具已随仓库提交在 `tests\fixtures\`（`fixture-lcproj.lcproj` + `测试 素材\`），不需要 `.tmp\fixtures`。
-- 默认值：114 条用例（v0.9.2 起为 114；含 I-115/116/117、I-119、I-121 回归）；含真实 ffmpeg 导出（13 个预设）、取消/清理、代理、波形、撤销栈、PR 风格编辑内核。
+- 默认值：114 条用例（v0.9.1-12201505 起为 114；含 I-115/116/117、I-119、I-121 回归）；含真实 ffmpeg 导出（13 个预设）、取消/清理、代理、波形、撤销栈、PR 风格编辑内核。
 
 ## 打包（绿色包 + 安装程序 + 冷启动/内存实测）
 
@@ -38,18 +38,20 @@ pwsh -NoProfile -File scripts\make-package.ps1
 连续启动 3 次测冷启动墙钟、空闲 6 s 测 WorkingSet / Private。
 
 > 打包实测启动前请先关闭正在运行的 LiteCut（单实例互斥会让新进程直接退出，测不到启动时间）。
-> v0.9.2 起 `make-package.ps1` 会先检测：若已有 LiteCut 在运行，跳过冷启动/内存实测并给出警告，打包本身照常完成；
+> v0.9.1-12201505 起 `make-package.ps1` 会先检测：若已有 LiteCut 在运行，跳过冷启动/内存实测并给出警告，打包本身照常完成；
 > 关闭实例后再执行 `pwsh -NoProfile -File scripts\make-package.ps1 -MeasureOnly` 补测。
 
 只重出安装程序：
 
 ```powershell
-pwsh -NoProfile -File scripts\make-installer.ps1 -Version v0.9.2
+pwsh -NoProfile -File scripts\make-installer.ps1 -Version v0.9.1-12201505
 ```
 
 版本号同时改 4 处：`src\LiteCut.Core\AppInfo.cs`（`Version`）、
 `src\LiteCut.App\LiteCut.App.csproj`（`Version` / `AssemblyVersion` / `FileVersion` / `InformationalVersion`）、
-`scripts\make-package.ps1` 的 `$versionLabel`、`scripts\make-installer.ps1` 的 `-Version` 默认值。
+`scripts\make-package.ps1` 的 `$versionLabel`、`scripts\make-installer.ps1` 的 `-Version` 默认值。`scripts\installer.nsi` 的 `VERSION`/`OUT_FILE` 默认值也同步改，且该文件必须保持 UTF-8 BOM。
+
+小修复（bugfix）**不升 x.y.z**：沿用原版本号加 `-MMDDHHMM` 尾缀（月日时分，打包当时），例如 `v0.9.1-12201505`；`AssemblyVersion`/`FileVersion` 保持纯数字 `0.9.1.0`，`Version` 写 `0.9.1-12201505`，`InformationalVersion` 写 `v0.9.1-12201505`。
 
 ## 运行（开发）
 
