@@ -12,7 +12,7 @@ LiteCut 是用 C# / .NET 10 / WPF 写的轻量 PR 风格视频剪辑软件（只
 |---|---|
 | 版本 | `v0.9.0`（2026-12-19 发布；AppInfo.Version、csproj FileVersion 0.9.0.0、打包/安装脚本默认值一致） |
 | 仓库 | https://github.com/playfox2025/LiteCut （公开） |
-| main | `5333138`（`docs(readme): bilingual product introduction (Chinese first) with UI screenshot…`），工作区干净 |
+| main | 以 `git log` 为准；2026-12-20 本次交接提交 `f928429`（之后可能还有小提交）；v0.9.0 发布时 main=`5333138`。工作区干净 |
 | tag | `v0.9.0` → `f032c57`（在 main 的 3 个纯文档提交之前；下次发版重新打 tag，勿移动旧 tag） |
 | Release | https://github.com/playfox2025/LiteCut/releases/tag/v0.9.0 （release id 489174694，含 3 附件，已核对 sha256） |
 | 产物 | `dist\LiteCut-v0.9.0-win-x64-green.zip` 99,427,946 B / 94.8 MB，SHA256 `df5bb4a5b50ebc9393058fddd09084ecd8933fa2734ef5c6b0deea3da9243854`<br>`dist\LiteCut-v0.9.0-win-x64-setup.exe` 69,706,403 B / 66.5 MB，SHA256 `6a4af9b23e226cc7a51fecaaf1c94e43d5283c5fe7cbea1dabffd4ae69ce9f9e`<br>`dist\SHA256SUMS.txt`（两行 hash + 许可说明） |
@@ -88,7 +88,7 @@ pwsh -NoProfile -File scripts\make-installer.ps1 -Version v0.9.0   # 只重出�
 
 ## 6. 接手第一件事
 
-1. `git -C I:\software\LiteCut status --short`、`git log --oneline -6`（应为干净的 main `5333138`）—— 工作区若脏或别人动过，先看 `git diff` 再决定。
+1. `git -C I:\software\LiteCut status --short`、`git log --oneline -6`（应为干净的 main，2026-12-20 交接提交 `f928429` 或其后继；v0.9.0 发布时是 `5333138`）—— 工作区若脏或别人动过，先看 `git diff` 再决定。
 2. 看 `issues.md` 末尾（最新记录到 I-118/T18 续测）、`docs\VERIFY.md` 的 T18 与 T15、`docs\REPORT.md` 末尾。
 3. 跑 `dotnet build LiteCut.slnx -c Release` 与 `dotnet run --project tests\LiteCut.Tests -c Release`，确认仍 0 警告、112/112（跑测试前别启动 LiteCut 实例；不需要联网）。
 4. 等用户新需求/反馈后，按第 3 节流程走：改 → build → 全量测试 → 打包 → 文档 → commit/push（→ Release）。
