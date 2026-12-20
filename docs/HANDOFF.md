@@ -1,129 +1,95 @@
-# LiteCut 交接文档（2026-12-19，换会话用）
+# LiteCut 交接文档（维护与持续更新）
 
-> **22:30 更新（真机验收后）**：版本仍是 `v0.9.0`。修复 I-115（选择跟随目标轨）、I-116（Timeline.StatusMessage 订阅）、I-117（轨道显示序归一化）后全量 **112/112**；最终产物更新为绿色包 99,427,946 B（SHA256 `df5bb4a5…3854`）/ 安装程序 69,706,403 B（SHA256 `6a4af9b2…9f9e`）；冷启动 1229/930/855 ms（max 1229），空闲 WS 168.3 / Private 129.3 MB。已安装到 `C:\Users\Administrator\Desktop\新建文件夹` 并验证安装文件/快捷方式/卸载项/启动；A7 全项与 A6 出点/入点真机通过；Q 仅边界；W/E/Roll/Slip/Slide/Gap/Speed/T15 未真机完成。已停止键鼠自动化（焦点丢失曾按键入用户输入法）。GitHub：用户确认仓库名 `LiteCut`、公开；**已推送公开仓库 https://github.com/playfox2025/LiteCut （main 与 tag `v0.9.0` = `2a455ec`）**。
+> 更新：2026-12-20 · 交接给下一个会话。旧版流水账（含 Alpha 各版本详细变更、设计决策与坑）已归档到 [docs/archive/HANDOFF-2026-12-19.md](archive/HANDOFF-2026-12-19.md)；本文只放「现在是什么状态、怎么维护、接下来做什么」。
 
-> **22:45 补充（I-104 已解决）**：用户授权后清 Explorer 图标缓存（iconcache_*.db 15 个 + IconCache.db）并重启 explorer；真实资源管理器「大图标」「超大图标」视图下 LiteCut.exe 均显示新图标（证据 .out\evidence\alpha40-icon-large-icons.png、lpha40-icon-extra-large-icons.png），悬停提示文件版本 0.9.0.0 / 214 KB。I-104 关闭，无需改代码。
+## 0. 一句话
 
-> **22:44b 续补**：Roll（Alt+拖 V1 B/C 交界 +22px≈+199,996us）真机通过：B dur 1,199,998、C start 3,199,998 src 233,331 dur 633,297，尾部 3,833,295 不变；Q 真机通过（布局切 en-IE，playhead 2,633,307，B dur 566,691 src 633,307 end 2,566,691，C start 2,566,691，尾部 3,199,988）。未验余：Speed≠1 提示、T15、卸载。
+LiteCut 是用 C# / .NET 10 / WPF 写的轻量 PR 风格视频剪辑软件（只调用外部 ffmpeg，随包 GPLv3 构建）。**v0.9.0 已开发完成、真机验收并公开发布**；用户定的版本规则：**v1.0.0 等 Android 手机版出来再发**，当前继续 0.x 迭代。Android 是独立工作区 `I:\software\LiteCut-Android`，交给另一个会话（见其 `docs\ANDROID-DEV-PROMPT.md`），不在本仓库。
 
-> **22:44 续测**：把 LiteCut 线程键盘布局临时切到 en-IE 后，裸字母快捷键生效：W「波纹修剪：下一编辑点到播放头」（C dur 233,301 截止到 3,233,301）、E「已扩展 1 段到播放头」（C 到 3,833,295）、Delete、空隙导航（Shift+; / Ctrl+Shift+; → 2:05 空隙点、再按「没有更多空隙」）、Slip ±1 帧（src 33,333→0）、Slide -1/+1 帧（A 1,966,667/复原、C start 2,966,667/复原，总时长不变）真机通过。未验：Q 正向、Alt+拖交界 Roll、Speed≠1 提示、T15、卸载。中文输入法布局下裸字母会被 IME 截走（I-118 待评估）。
-## 一句话
-按 docs\SPEC.md v0.1 用 C# / .NET 10 / WPF 重写的轻量 PR 风格剪辑软件 LiteCut；所有解码/编码/滤镜调用外部 ffmpeg 可执行文件（随包自带 GPLv3 构建）。**当前版本 `v0.9.0`**（2026-12-19 晚；用户：正式版 v1.0.0 等手机版出来再发）：绿色包 `dist\LiteCut-v0.9.0-win-x64-green.zip`（99,427,068 B / 94.8 MB）与安装程序 `dist\LiteCut-v0.9.0-win-x64-setup.exe`（69,702,089 B / 66.5 MB，未在本机安装/卸载验证），SHA256 见 `dist\SHA256SUMS.txt`。冷启动 1116/855/877 ms（最大 1116 ms），空闲 WorkingSet 164.2 MB / Private 128.4 MB。测试 **110/110**，构建 0 警告。
+## 1. 当前状态（截至 2026-12-20）
 
-## v0.9.0 变更摘要（2026-12-19 晚，当前版本；I-103..I-114）
-- 阶段 B（PR-MODEL A 级剩余 7 项；`tests\LiteCut.Tests\PrModelTests.cs` +19 → 全量 110/110，3.6 s）：
-  - A7 轨道目标：`TimelineState.TargetVideo/TargetAudio`（int，默认 1），`EditSession.SetTarget/TargetTrack`、`DeleteTrack/RenumberTracks` 修正、`PasteAt(insert:true)` 按 Kind 落目标轨；轨道头左侧 Accent 竖条 + 点轨道头空白设目标（`track.targetTip`/`status.targetSet`）+ `Ctrl+9` 视频 / `Ctrl+0` 音频循环。
-  - A9 空隙导航：`FindNextGap/FindPrevGap`；`Shift+;` 下一个、`Ctrl+Shift+;` 上一个；剪辑菜单两项（`menu.clip.gapPrev/gapNext`）。
-  - A6 逐帧修剪：`RippleTrimEnd(clipId,deltaUs)/RippleTrimStart(clipId,deltaUs)`；`Ctrl+←/→` 出点 ∓1 帧、`Ctrl+Shift+←/→` ±5 帧、`Ctrl+Alt+Shift+←/→` 入点 ∓1 帧。
-  - A5 Q/W/E：`RippleTrimPrevEditToPlayhead()`（剪辑内裁头 / 空隙延长左侧出点）、`RippleTrimNextEditToPlayhead()`（剪辑内裁尾 / 空隙把下一剪辑起点移来）、`ExtendSelectedToPlayhead()`（选中向播放头延长/缩短，覆盖不波纹）。
-  - A3 Roll：`RollAt(trackId,editPointUs,deltaUs)`；时间轴 `Alt`+拖相接交界进入 `DragMode.Roll`（ghost、一次撤销、Esc 取消）。
-  - A4 Slip/Slide：`Slip(clipId,deltaUs)` / `Slide(clipId,deltaUs)`（需左右紧邻）；`Ctrl+Alt+←/→` Slip、`Alt+←/→` Slide、`Alt+Shift+←/→` ±5 帧。
-  - A10 Speed：`Clip.Speed` 默认 1、Normalize 夹 0.1..20、`Clip.SourceSpanUs=round(dur×speed)`；`EditModel.NormalizeClip`/`ExportPlanner` 用通用跨度；Speed≠1 加 warning `speed-not-rendered:<id>` + 状态栏提示；不做变速渲染。
-  - 快捷键位置：`MainWindow.Window_PreviewKeyDown` 顶部 `if (e.OriginalSource is TextBoxBase) return;`；ctrl 分支先 `Key.Left when alt && shift`（入点）、`when alt`（Slip）、裸 Left/Right（出点）；非 ctrl 先 `alt && Left/Right`（Slide），再 switch 的 Q/W/E/OemSemicolon。i18n 三语 JSON 同步加 `menu.clip.gapPrev/gapNext` 与 `status.*` 键。
-- 阶段 A/C：I-103 英文皮肤名修复（SkinDefinition.NativeNameEn+DisplayName、skins JSON nameEn、SettingsWindow/状态栏按语言；CoreTests 断言）；I-104 图标取证（exe 内 7 帧含 128/256 PNG 新设计，属 Explorer 缓存，未清缓存）；NuGet.config 去掉 `.tmp\local-feed`；fixtures 迁 `tests\fixtures\`（`TestPaths.FixturesRoot`，不再依赖 `.tmp\fixtures`）；新增 `LICENSE`(MIT)、`THIRD-PARTY-NOTICES.md`、`BUILD.md`、`.gitignore`、`.gitattributes`、`dist\SHA256SUMS.txt`。
-- I-113 安装程序修复：`make-installer.ps1` 发布前删 `.tmp\publish\Config`、`installer.nsi` `File /r /x Config`（否则 setup 变 94.3 MB）；恢复 `installer.nsi` 的 UTF-8 BOM（否则 NSIS `Bad text encoding: installer.nsi:1`）。
-- 版本/产物：`AppInfo.Version="v0.9.0"`；App csproj `Version=0.9.0`、`AssemblyVersion/FileVersion=0.9.0.0`、`InformationalVersion=v0.9.0`；`make-package.ps1` / `make-installer.ps1` 默认 `v0.9.0`。publish exe FileVersion 0.9.0.0 / ProductVersion v0.9.0。最终 `make-package` 实测冷启动 1116/855/877 ms、空闲 164.2/128.4 MB；zip 99,427,068 B、setup 69,702,089 B。
-- 未做（见 issues I-114 / VERIFY T18 末尾）：T18 的键鼠真机手测未人工按过（只跑了自动化 + 打包）、T15 待复核项未逐项人工复核、安装/卸载未在本机运行、上传 GitHub 已完成（公开仓库 `playfox2025/LiteCut`，main+tag `v0.9.0` = `2a455ec`）、I-104 清 Explorer 缓存需用户授权。**已做**：本地 `git init -b main` + 首次提交 + annotated tag `v0.9.0`；干净克隆预演通过（克隆后按 BUILD.md 补 `tools\ffmpeg\ffmpeg.exe` → build 0 警告 → 110/110）。
-- 下一步建议：用户在场时按 VERIFY T18 逐条按一遍（尤其 Q/W/E、Ctrl+←/→、Alt+Shift+←/→、Alt+拖交界、Ctrl+Alt+←/→、Alt+←/→、Shift+; 与菜单），有问题记 issues；确认后做安装/卸载验证；上传 GitHub 前问用户仓库名/公开私有（本地提交与 tag `v0.9.0` 已就绪）。
+| 项 | 值 |
+|---|---|
+| 版本 | `v0.9.0`（2026-12-19 发布；AppInfo.Version、csproj FileVersion 0.9.0.0、打包/安装脚本默认值一致） |
+| 仓库 | https://github.com/playfox2025/LiteCut （公开） |
+| main | `5333138`（`docs(readme): bilingual product introduction (Chinese first) with UI screenshot…`），工作区干净 |
+| tag | `v0.9.0` → `f032c57`（在 main 的 3 个纯文档提交之前；下次发版重新打 tag，勿移动旧 tag） |
+| Release | https://github.com/playfox2025/LiteCut/releases/tag/v0.9.0 （release id 489174694，含 3 附件，已核对 sha256） |
+| 产物 | `dist\LiteCut-v0.9.0-win-x64-green.zip` 99,427,946 B / 94.8 MB，SHA256 `df5bb4a5b50ebc9393058fddd09084ecd8933fa2734ef5c6b0deea3da9243854`<br>`dist\LiteCut-v0.9.0-win-x64-setup.exe` 69,706,403 B / 66.5 MB，SHA256 `6a4af9b23e226cc7a51fecaaf1c94e43d5283c5fe7cbea1dabffd4ae69ce9f9e`<br>`dist\SHA256SUMS.txt`（两行 hash + 许可说明） |
+| 质量 | 构建 0 警告；全量测试 **112/112** 通过（~3.5 s；含真实 ffmpeg 导出/代理/波形、撤销、PR 编辑内核、序列合成、i18n 三语、皮肤 8 套、AppPaths、zh-TC 迁移等） |
+| 实测 | 打包脚本：冷启动墙钟 1229 / 930 / 855 ms（max 1229，<2 s）；空闲 WorkingSet 168.3 MB / Private 129.3 MB（<300 MB） |
+| 用户机器上已安装的测试副本 | `C:\Users\Administrator\Desktop\新建文件夹`（用户授权安装的 v0.9.0 安装版，带桌面/开始菜单快捷方式、HKCU 卸载项）；用户可能正在用，别随手关 |
+| README | 中英双语产品介绍（中文在前）+ 主界面截图 `docs\images\main-window.png`（2026-12-19 用安装版 v0.9.0 打开「演示工程」实拍：素材箱、预览、文字属性、多轨时间轴）。README 定位是介绍，不是进度表 |
 
-## Alpha_v0.2.1a 变更摘要（2026-12-19，I-97..I-101；用户“不用全量测试”）
-- 内置包单文件化（I-97）：`lang\zh-CN.json / zh-TC.json / en-US.json`（csproj Content 从 Core 嵌入源复制，顺序 简→繁→英）与 `skins\*.json` 8 个（`src\LiteCut.App\skins\`，`schema=litecut.skin`，由 `.tmp\gen-skins` 反射生成）。`LanguageService`/`SkinService` 中与内置同 id 的文件覆盖内容但保持 `BuiltIn=true`、原序、显示名不带 `*`；其它外部包照旧追加；嵌入/代码内置保留兜底。
-- 数据目录（I-98）：`AppPaths` 默认 `UserDir=<BaseDir>\Config`（写不了回退 `%LOCALAPPDATA%\LiteCut` → `<BaseDir>\userdata`）；`LogsDir=UserDir\logs`、`TempRoot=UserDir\temp`、cache/proxies/preferences 都在 Config（可用设置自定日志目录）；`LanguageDir=<BaseDir>\lang`、`SkinDir=<BaseDir>\skins`（唯一目录，自动创建）；`MigrateLegacy` 复制缺失文件（不删旧）；`app-paths` 日志含 baseDir/userDir/logsDir/languageDir/skinDir/migratedLegacy。
-- 工具栏垃圾桶（I-99）：`MainWindow.xaml` `DeleteButton` 去 emoji，改 PR 线性 Path（Viewbox 18×16；提手+盖+梯形桶身+三竖槽），描边随 Button.Foreground。
-- exe 图标（I-100）：核对 publish/桌面副本 exe 已是最新设计（`ExtractAssociatedIcon`、`图标\LiteCut.ico` 7 帧 16..256）；`Assets\icon-16.png` 加入 Resource；FileVersion 0.2.1.1 / ProductVersion Alpha_v0.2.1a。若某处仍显示旧图是 Explorer 缓存或旧副本。
-- 版本/测试/产物（I-101）：`Alpha_v0.2.1a`；测试 90/90（+3：i18n 内置文件覆盖且简繁相邻、skin 内置文件覆盖、AppPaths 目录布局），构建 0 警告；绿色包 99,415,954 B / 94.8 MB（zip 内含 `lang/` 3 个 + `skins/` 8 个、不含 `Config/`），安装程序 69,697,326 B / 66.5 MB；冷启动 1105/918/896 ms、内存 166.0/127.8 MB。真机 T17：列表顺序、8 套皮肤不带 *、工具栏图标、Config 生成与迁移（旧 LocalAppData 文件仍在）。证据 `.out\evidence\alpha21a-*.png`、`docs\VERIFY.md` T17。
-## Alpha_v0.2.1 变更摘要（2026-12-19，用户 14 条反馈，I-84..I-96）
-- 轨道：视频/音频**分别计数**（各上限 8）；轨道头 `V/M/垃圾桶`：PR 式手绘垃圾桶（`DrawTrashIcon`），V/M 悬停淡绿、删除悬停淡红 + ToolTip；`EditSession.DeleteTrack`（至少保留 1 条同类轨、可撤销）+ `RenumberTracks(kind)` 同类型编号连续并同步 Id/Name/选中引用（**删除**才重排；新增轨仍按原规则插到最上、Index=同类最大+1）。
-- 预览代理预设：`Preferences.ProxyPreset/ProxyPresets/SelectedProxyPreset`；设置→通用：下拉 + 名称/宽/高/帧率 + 保存修改/添加为新预设/删除预设（默认 `1080p · 1920×1080 @ 30 fps`；仍只对之后新导入视频生效）。
-- 皮肤：`SkinService` 新增 6 套双色（steel-shadow/lime-flash/lava-orange/sky-breeze/lilac-dream/obsidian-gold）；light 调柔和灰白。
-- 语言：`Strings.zh-TC.json`（zhconv 从 zh-CN 转换；3 个内置 Pack）；设置语言/皮肤列表下加“打开语言文件夹/打开皮肤文件夹”。
-- 导出：新增第 13 个“默认/素材规格”档（ExportPresets/ExportPlanner 取首个/选中画面素材规格，空序列退回序列规格）。
-- 预览：外层底色 `Skin.PanelBg`（非有效区不再纯黑）；舞台按 Sequence 宽高适配（21:9 等）；移动变换时 `ApplyMoveSnap` 吸附包围盒边/中线到有效区边界/中线（8 设备像素阈值，Accent 虚线）。
-- 序列：`EditSession.AdaptSequenceToAsset`：空序列 + 尚无其它画面素材时，首个导入的视频/图片素材决定序列宽高与帧率（约分、1..240）；音频不触发；有画面剪辑或已有其它画面素材后锁定。`MainWindow.ImportFiles` 调用并写 `sequence-adapted` 日志 + 状态栏 `status.sequenceAdapted`。
-- 编辑点：`EditPoints.All/Previous/Next`；`,` 上一个 / `.` 下一个编辑点（非 Ctrl；Ctrl+, 仍设置）。
-- 测试新增 8 条（79→87）：轨道分型计数/上限、删轨重编号+撤销、保留一条、代理预设切换/修改/新增、zh-TC 键完整、导出 13 预设、默认档素材规格、序列自动适配（21:9/25fps）、音频不改+有剪辑锁定、编辑点。
-- 真机复验 T16 已做：皮肤（8 项列表、steel 即时切换、light 柔和、状态栏“皮肤已切换”）、繁中、代理预设增/改/删、轨道删/加/悬停、21:9 导入→自动适配→预览上下留白为面板底色、文字拖左缘 X=1260→240 吸附；证据 `.tmp\alpha21-verify\` 与 `.out\evidence\alpha21-*.png`。未做：默认档在 ExportWindow 下拉的真机显示、`,/`.` 真机按键（均自动化覆盖逻辑）。
+已解决并留证的关键项（详见 `issues.md`、`docs\VERIFY.md`）：
 
-## 环境与命令
-- 工作目录 `I:\software\LiteCut`（2026-12-16 起全部 LiteCut 开发文件都在这；旧的 `I:\software` 根只留其它项目；Android 适配计划单独在 `I:\software\LiteCut-Android\`，只有 docs 计划、无业务代码）；.NET SDK 10.0.404；Windows 11；无 Node、无 ffmpeg 在 PATH。
-- 构建：`dotnet build LiteCut.slnx -c Release`（0 警告 0 错误）
-- 测试：`dotnet run --project tests\LiteCut.Tests -c Release`（**110/110 通过**，约 3.6 s；测试是自写的 mini 框架，无 NuGet；不要给 `dotnet run` 加 `--nologo`——它会被当成 mini 框架的过滤词导致“测试: 0”）
-- 打包+实测：`pwsh -NoProfile -File scripts\make-package.ps1`（发布自包含 win-x64、复制 `tools\ffmpeg`、打 zip、调用 `scripts\make-installer.ps1` 出 NSIS 安装程序，再打印冷启动/内存）
-- 单出安装程序：`pwsh -NoProfile -File scripts\make-installer.ps1`（默认 `-Version v0.9.0`，NSIS 3.05 在 `.tmp\tools\nsis\Bin\makensis.exe`，脚本 `scripts\installer.nsi`）
-- 运行：`src\LiteCut.App\bin\Release\net10.0-windows\LiteCut.exe [工程.lcproj 或 媒体文件...]`
-- 日志默认在 `<exe所在目录>\Config\logs\app-YYYYMMDD.log`（JSON 行）；偏好 `Config\preferences.json`、波形缓存 `Config\cache\`、代理 `Config\proxies\`、临时 `Config\temp\` 都在 `<exe所在目录>\Config\`（不可写时回退 `%LOCALAPPDATA%\LiteCut` 或 `<BaseDir>\userdata`）。内置语言包在 `<exe>\lang\zh-CN.json / zh-TC.json / en-US.json`（简繁英顺序），内置皮肤在 `<exe>\skins\<id>.json`（8 个）。启动时 `AppPaths.MigrateLegacy` 把旧 `%LOCALAPPDATA%\LiteCut`（prefs/logs/cache/proxies，不含 temp）与旧 `BaseDir\logs|userdata|cache|proxies|lang|skins` 的缺失文件**复制**到新位置，不删旧目录；`App.OnStartup` 写 `app-paths` 日志。
-- 截图工具：`screenshot_capture`（window/fullscreen/region；弹层与右键菜单需 fullscreen 才看得到）；测试素材 fixture 在 `tests\fixtures\fixture-lcproj.lcproj`、`tests\fixtures\测试 素材\`（`.tmp\fixtures` 只留给手工复验用的带本机路径工程）；v0.2.1 复验工程 `.tmp\fixtures\i70-playback-long.lcproj`（4K 素材代理 + 测试图样两段 V1）、`.tmp\fixtures\i70-image-audio.lcproj`（图片 V1 + 纯音频 A1）；对应截图在 `.tmp\i70-verify\`。Alpha_v0.2.0 复验截图在 `.tmp\alpha20-verify\`（`text-dragged.png`、`text-props-applied.png`、`fs120.png`、`text-export.mp4`、`text-export-frame.png`、`vscroll-end.png`、`scroll-final.png` 等）。PR 2025 参考截图在 `.tmp\pr-ref\`（`home.png`、`seq.png`、`text2.png`、`effectcontrols.png`、`text-selected.png`），笔记 `docs\PR-REFERENCE-Alpha_v0.2.0.md`。
+- **I-70 / I-71**：播放只有声音预览卡住（泵用 `-re` 首帧太慢）、图片预览不显示（`SequenceComposition.VideoAt` 过滤掉了 Image）→ 已修并真机验。
+- **v0.2.1 / v0.2.0**：多图层预览、文字剪辑（T 新建，属性面板/预览手柄拖动缩放旋转）、图片层、纵向滚动条、导出文字层 PNG 叠加、非 16:9 / 21:9 适配、撤销事务化、插入/覆盖粘贴、波纹删除等（历史细节见归档 HANDOFF 与 REPORT）。
+- **Alpha_v0.1.x–v0.2.1a**：音量 ±100 dB（0.5 dB 步进）、NSIS 安装程序、预览代理预设、自绘标题栏窗口、6 套双色皮肤 + dark-pro/light、zh-TC、轨道头垃圾桶与目标灯、便携数据目录（exe 旁 Config/lang/skins）、工具栏图标等。
+- **v0.9.0（阶段 A/B/C）**：PR 编辑模型剩余 A 级项 A7 轨道目标、A9 空隙导航、A6 逐帧波纹修剪、A5 Q/W/E、A3 Roll、A4 Slip/Slide、A10 Speed 预留字段；I-103 英文皮肤名；I-104 图标缓存（清缓存后资源管理器大/超大图标显示新设计，I-104 关闭）；I-113 安装程序误打包 `publish\Config` 导致变 94 MB 的修复；发布工程化（fixtures 迁 `tests\fixtures\`、NuGet.config 去掉本地 feed、LICENSE MIT + THIRD-PARTY-NOTICES + BUILD + CHANGELOG + .gitignore/.gitattributes + SHA256SUMS）。
+- **v0.9.0 真机验收补修**：I-115 选中剪辑时目标轨跟随、I-116 `Timeline.StatusMessage` 未订阅导致轨道头点击提示不显示、I-117 加载时轨道显示序归一化（V2 在 V1 上、A1 最上…）。
+- **T18 已真机通过**：A7 全项（轨道头设目标、蓝条、`Ctrl+9/0`、插入粘贴落 V2）、A6 出点/入点（`Ctrl+←/→`、`Ctrl+Shift+→`、`Ctrl+Alt+Shift+→/←`）、Q 正向、W、E、Delete、空隙导航（Shift+; / Ctrl+Shift+;）、Slip（Ctrl+Alt+←/→）、Slide（Alt+←/→）、Roll（Alt+拖相接交界 +22px）；安装（setup `/S /D=…` exit 0）、安装文件 hash 与 publish 一致、快捷方式、卸载项、冷启动。
 
-## 代码地图（src\LiteCut.Core / LiteCut.App / tests）
-- Core：`Model\ProjectModels.cs`（ProjectDocument/Asset[含 ProxyPath]/TimelineState/Clip/…；`ClipKind { Video, Audio, Image, Text }`；Clip 加 `TransformState? Transform`、`TextState? Text`，Normalize 对非空 Transform 夹范围、对 Text 填默认并夹范围/名称取首行）、`Model\ClipEffects.cs`（`TransformState`：X/Y（序列像素，默认序列中心）、ScaleX/Y、Rotation、AnchorX/Y∈0..1、Opacity∈0..1、`Center(w,h)`/`Clone`/`Clamp`；`TextState`：Content、FontFamily 默认 Microsoft YaHei UI、FontSize 72、Bold/Italic、Color、Alignment、LetterSpacing、LineSpacing 1.25、StrokeEnabled/Color/Width、BackgroundEnabled/Color/Padding、ShadowEnabled/Color/OffsetX/Y，`Clone`/`Clamp`）、`Model\ClipVolume.cs`（音量夹 ±100 并按 0.5 dB 取整，`Step(db, steps)`）、`Editing\EditSession.cs`（选中/移动/修剪/分割/删除/撤销栈 200、音量 ±100/0.5 dB、DetachAudio、CreateTrack 上限 8；`SetTransformLive/SetTransform`（undo “调整变换”）、`SetTextLive/SetText`（undo “编辑文字”）、`AddText(startUs, content=null)`（最上层视频轨、5 s、默认 TextState、名称取首行）、`DuplicateSelection`；SplitSelection/Clone 会一起复制 Transform/Text；Image/Text 的 Trim 按静帧处理）、`Media\SequenceComposition.cs`（`VisualLayersAt(doc, us)` 返回所有视频轨上的可视层（视频/图片/文字，跳过静音轨与 Audio，顶轨在前）；`MediaAt` 首个非文字层；`VideoAt` 首个层；`HasOfflineMediaAt`；BuildAudioMix 跳过 Text）、`Media\ProxyService.cs`（代理默认 1920×1080@30，尺寸 160–7680 / 160–4320、帧率 1–120 归一化，`BuildArgs` 带 `scale=...force_divisible_by=2,fps=`，`NormalizeDimension/NormalizeFps/TranscodeAsync(w,h,fps)`）、`Export\ExportPlanner.cs`（`Build(doc, s, IReadOnlyDictionary<string,string>? textImages=null)`：VisualEntry；文字层 `-loop 1 -framerate fps -t dur -i png`；媒体层 `scale/colorchannelmixer(aa=opacity)/rotate` 后 `overlay=x:y:eof_action=pass`；`AddTransformFilters` 计算位置 x/y；`CollectVisualClips` 跳过静音轨/Audio，缺文字图 warning `text-not-rendered:<id>`、离线 `offline:<name>`）、`Export\ExportService.cs`（`RunAsync(..., Dictionary<string,string>? textImages = null)` 透传）、`ExportPresets`（12 预设）、`Serialization\ProjectStore.cs`（Text 剪辑不需要素材；NormalizeOverlaps 只对 Video/Audio 推进 SourceInUs）、`I18n\`（Strings.zh-CN/en-US.json 含 `settings.proxy*`、`toolbar.addText`、`prop.transform*`、`prop.text*` 等，内嵌资源 LogicalName + WithCulture=false）、`Skin\SkinService.cs`（内置 dark-pro 名称“深色” / light“浅色” + 外部 skins\*.json）、`Config\Preferences.cs`（`ProxyWidth/ProxyHeight/ProxyFps`，Normalize 复用 ProxyService）、`Paths\AppPaths.cs`、`Diagnostics\`（SelfCheck/ShellIntegration/ShellCommand）。
-- App：`MainWindow.xaml(.cs)`（主界面：深色自绘标题栏 WindowChrome、菜单 文件/剪辑/帮助、素材箱、`preview:PreviewSurface x:Name="PreviewSurface"` 预览（替代旧 `<Image x:Name="PreviewImage">`；预览渲染逻辑在 `PreviewSurface.OnRender`，`MainWindow` 只喂 `SetMedia/TimeUs/Session`，不再有 EnsurePlaybackVideo 帧泵）、播放条+`T` 按钮（`AddText_Click`）+画质下拉（`QualityCombo` 整框可点开，`PumpSize` 高 1920×1080 / 中 1280×720 / 低 854×480）、属性面板（`PropertyScroll` ScrollViewer 包 `PropertyPanel`：音量滑条 ←/→ 与滚轮 ±0.5 dB，↑/↓ 吞键；`TransformSection` PropX/PropY/PropScaleX/PropScaleY/PropRotation/PropOpacity/PropAnchorX/PropAnchorY、PropUniform、ResetTransformButton；`TextSection` PropTextContent、PropFontFamily（IsEditable=False）、PropFontSize、PropBold/PropItalic、PropLineSpacing、PropTextAlign、PropTextColor/PropFillSwatch、PropStrokeEnabled/Color/Width、PropBackgroundEnabled/Color、PropShadowEnabled/Color/DX/DY；处理器 `TransformBox_LostFocus/KeyDown`、`ResetTransform_Click`、`PreviewSurface_TransformCommitted`、`PropTextContent_TextChanged/LostFocus`、`PropFontFamily_SelectionChanged/LostFocus`、`PropTextStyle_Click`、`PropTextAlign_SelectionChanged`、`PropTextNumber_LostFocus/KeyDown`）、时间轴+工具条图标按钮(↶↷✂🗑⟦⟧♪⊘ T V+ A+ －＋)，时间轴内层 Grid 第 1 列 `TimelineVScroll`（Style=VerticalScrollBar），`UpdateScrollBar`/`UpdateVerticalScrollBar`/`TimelineScroll_ValueChanged`/`TimelineVScroll_ValueChanged` 像素同步，`OnLanguageChanged` 重建 TextAlign 项，`GenerateProxiesAsync` 用 `App.Prefs` 代理设置并日志 `proxy-start`）、`Controls\TimelineControl.cs`（纵向 `_vOffset/VerticalOffset/VerticalViewport/VerticalContentHeight/VerticalMaximum/VerticalMetricsChanged`，`TrackTop=index*(RowHeight+TrackGap)-_vOffset`，`Track(索引)` 从 `RowHeight` 开始、`DrawPlayhead/DrawPlayheadHead` 固定顶部、`DrawInOutTags` 固定在标尺，`MeasureOverride` 有限高度返回 availableSize.Height（不能返回内容高）；横向 `VisibleWidthPx/TotalScrollWidthPx/ScrollOffsetPx/ScrollMaximumPx/ScrollByPixels/ScrollToPixels`、`MaxScrollUs=end+60s`、`ScrollMetricsChanged`；`OnMouseWheel`：Ctrl 缩放 / Shift 横向 / 无修饰且 VerticalMaximum>0.5 时上下滚轨（每格 RowHeight+TrackGap=58）/ 否则横向）、`Preview\LayerGeometry.cs`（Fit、LayerMatrix：Translate(-anchor)→Scale→Rotate→Translate(X,Y)→输出缩放，Corners、ParseColor、BrushOf）、`Preview\PreviewSurface.cs`（`Session`、`TimeUs`、`SetMedia(clipId, BitmapSource?)`/`ClearMedia`/`Refresh`、`TransformCommitted` 事件；按 `VisualLayersAt` 反序绘制，文字用 `TextLayerRenderer.Draw`，媒体层用 `_media` 位图；选中层 8 手柄 + 顶部旋转手柄；拖中心移动、角按 PropUniform 等比或单轴缩放、边单轴、旋转手柄旋转；`_session.SetTransformLive` 实时、松手 `RecordUndoSnapshot` 一次撤销）、`Preview\TextLayerRenderer.cs`（`Normalized/LineAdvance/Measure(state, ppd)/Draw(dc, state, ppd)/RenderPng(clip, seq, outW, outH)`：背景圆角 4、阴影、描边（Pen 厚度 StrokeWidth×2）、填充、Z 序；`Measure` 用 FormattedText）、`Playback\`（PlaybackController + AudioPlayer(winmm waveOut)；旧 PlaybackVideoPump/VideoPumpPolicy 仍在但预览不再用）、`Media\FrameService.cs`、`ProxyDialog.xaml`、`ExportWindow.xaml(.cs)`（自绘标题栏；导出前 `RenderTextLayers` 用 TextLayerRenderer.RenderPng 生成 `%LOCALAPPDATA%\LiteCut\temp\text-layers\<clipId>.png`，传 `textImages` 给 ExportService.RunAsync）、`SettingsWindow.xaml`（自绘标题栏 + 通用页“预览代理”区）、`Themes\BaseStyles.xaml`（ComboBox 模板 Stretch/透明；`VerticalScrollBar` 样式：宽 12、MinHeight 40、右对齐 8px 轨道/Thumb）、`I18n\LocalizationSource.cs`。
-- tests\LiteCut.Tests：CoreTests/EditingTests/MediaTests/SequenceCompositionTests/WaveformTests/ExportTests/IntegrationTests/PlaybackTests + TestRunner/TestPaths。
+## 2. 开发环境与常用命令
 
-## 已完成范围（M1–M8）
-导入/素材箱、多轨时间轴（V/A 轨可加，上限 8）、选中/框选/拖动/修剪/分割/删除/换轨/撤销重做/入出点/复制粘贴、预览与播放（代理+音画）、音频分离/静音/音量/波形、导出 12 预设（MP4 H.264/H.265、MKV、WebM VP9、MOV ProRes、mp3/flac/wav/m4a、JPG/PNG/GIF）、资源管理器右键菜单（HKCU，设置里注册/取消）、外部语言包 lang\*.json、外部皮肤 skins\*.json、绿色包、日志/崩溃兜底。
+- Windows 11 x64；**.NET SDK 10（10.0.404）**；PowerShell 7；.NET 项目**没有 PackageReference**（不用 Node/Python）。
+- 随包 ffmpeg：`tools\ffmpeg\ffmpeg.exe`（ffmpeg 8.0.1 GPLv3，约 99 MB，**不进 git**，见 `.gitignore`）；干净克隆后从 Release 附件或本机备份补回，连同 `COPYING.GPLv3`、`NOTICE-FFMPEG.txt`；缺 ffmpeg 时真编码用例会失败。
+- NSIS：`makensis.exe` 在 `.tmp\tools\nsis\Bin\makensis.exe`（3.05，不进仓库；可用 `-Nsis` 指定）。**`installer.nsi` 与 `.nlf` 必须 UTF-8 BOM**，否则报 `Bad text encoding: installer.nsi:1`。
+- 数据/日志：打包版数据在 exe 旁 `Config\`（logs/cache/temp/proxies/preferences），语言包 `lang\`（zh-CN/zh-TC/en-US），皮肤 `skins\`（8 套 JSON）；都可在发布后直接改文件覆盖（同 id 覆盖内置）。
 
-## 关键决策
-- 冷启动硬线 2 s（用户 2026-12-12 裁决，从 0.5 s 放宽），实测 0.96–1.29 s；体积硬线 300 MB（软 240 MB），现 94.8 MB；空闲内存 < 300 MB，实测 ~168 MB WorkingSet。
-- 预览/播放走代理（Asset.ProxyPath，存工程 JSON），导出用原素材。
-- 播放帧泵（I-70 后）：ffmpeg 全速解码（不带 `-re`），由读线程按帧号 × (1000/fps ms) 节拍推帧、落后超过 1.5 帧丢弃追实时（`VideoPumpPolicy`）；`MainWindow.EnsurePlaybackVideo` 只在剪辑变化或尺寸变化时重起，不再按 500 ms 时间窗重起，泵退出后同剪辑同尺寸也不逐 tick 重试。
-- 图片预览（I-71 后）：图片剪辑是 `ClipKind.Image`，`SequenceComposition.VideoAt` 必须放行（只跳过 Audio）；播放期图片分支用 `MainWindow._videoImageShown` 记住已显示路径，避免每 33 ms 重读文件，切黑/切视频/起泵时清空。
-- 帧泵尺寸（I-70 后，Alpha_v0.1.1 对齐画质标签）：低 854×480 / 中 1280×720 / 高 1920×1080。
-- 预览代理（I-75 后）：默认 1920×1080@30；设置→通用→预览代理可改（宽 160–7680、高 160–4320、帧率 1–120），存 `preferences.json` 的 `proxyWidth/proxyHeight/proxyFps`；只对之后新导入的视频生效，已有代理沿用旧文件（`Asset.ProxyPath` 存在即复用）。已有 4K 素材旧工程仍是 960×540 旧代理，新导入才生成 1080p30。
-- 音量键/滚轮（I-74 后）：滑条有键盘焦点时 ←/→ = `StepVolume(∓1)`（±0.5 dB），↑/↓ 仅吞键；滑条上滚轮一格 ±0.5 dB；均走 `ClipVolume.Step` + `_session.SetVolume` 刷新属性和状态栏。
-- 界面统一（I-76/I-77/I-78）：预览画质 ComboBox 整框可点（样式 Stretch + 透明背景 + `PreviewMouseLeftButtonDown` 直接展开）；`SettingsWindow`/`ExportWindow` 与 `MainWindow` 一样 `WindowStyle=None` + `WindowChrome(CaptionHeight=32)` + 顶部标题栏 Border/TitleButton（最小化/最大化/关闭）；dark-pro `NativeName="深色"`。
-- 皮肤只保留 白/黑（dark-pro、light）；不要求布局版本切换、不要求语言/皮肤快捷键。
-- 音量（I-72 后）：范围 ±100 dB、取值 0.5 dB 一档（`ClipVolume.Clamp`，键盘 `SmallChange=0.5`），鼠标拖动连续全程；滑条上方参考线保留并标 `-100`/`+100`；拖动中 `UpdateProperties` 不得回写 `VolumeSlider.Value`（否则每次只挪一小格），拖动结束只记一次撤销。
-- 安装程序（I-73）：NSIS 3.05（`.tmp\tools\nsis`）用户级安装到 `%LOCALAPPDATA%\Programs\LiteCut`，桌面/开始菜单快捷方式 + HKCU 卸载项/App Paths；`make-package.ps1` 出完 zip 自动调用 `make-installer.ps1`；安装/卸载流程未在本机运行验证（用户选择不运行）。
-- 时间轴纵向滚动（I-79）：`TimelineControl.MeasureOverride` 在高度有限时必须返回 `availableSize.Height`（不能 `Math.Max(contentHeight, availableHeight)`），否则 `VerticalMaximum` 归零→`TimelineVScroll` 隐藏→行高回落→滚动条再次出现的死循环；`UpdateVerticalScrollBar` 在 `VerticalMaximum>0.5` 时 `Visibility=Visible`。轨道区整体裁剪在标尺下方，播放头三角/入出点标签固定在标尺高度。
-- 横向滚动条（I-80）：像素口径：`Maximum=TotalScrollWidthPx=(SequenceEndUs+60_000_000)/1e6 × _pxPerSecond`，`ViewportSize=VisibleWidthPx`，`ScrollMetricsChanged` 驱动 `MainWindow.UpdateScrollBar`；缩放/加轨/改轨都会重新同步，`_syncingScroll` 防回环。
-- 变换/文字（I-81/I-82）：`TransformState` 坐标是序列像素，锚点 0..1；`LayerMatrix` 顺序 `Translate(-anchor)→Scale→Rotate→Translate(X,Y)→输出缩放(outW/seqW, outH/seqH)`；`PreviewSurface` 的矩阵与 `TextLayerRenderer`/`ExportPlanner` 保持同一顺序。文字导出是“离屏透明 PNG 层 + overlay（`-loop 1 -framerate fps -t dur -i png`，`eof_action=pass`）”，不是 ffmpeg drawtext（中文/描边/阴影/背景/字距在 WPF 里排版）；图片/视频层 Transform 用 `scale` + `colorchannelmixer=aa=opacity` + `rotate` + overlay x/y；文字层 PNG 已烘焙变换，overlay 固定 0,0。
-- PR 参考（2026-12-16 约 10 分钟）：记录 `docs\PR-REFERENCE-Alpha_v0.2.0.md`；PR 文本属性分四组：文本（字体族/样式/字号/样式按钮/对齐/字符间距/行距/基线）、外观（填充/描边 4px 外侧/背景/阴影/文本蒙版）、对齐并变换（对齐图标/位置 X,Y/锚点/比例 X,Y/旋转/不透明度）、链接样式；效果控件有运动（位置/缩放/等比/旋转/锚点/防闪烁/裁剪/不透明度/时间重映射）。LiteCut 做了简化版：Transform 8 值 + 等比 + 重置，文字属性见上，未做关键帧/文本蒙版/链接样式。
-- 用户明确规则：**未经询问不要动他的电脑**（启动 GUI、模拟点击、截图、改注册表等）；2026-12-14 第 10 条授权过“允许操控电脑测一轮”；2026-12-15 用户只授权“只验证音量滑条，不运行安装程序”；2026-12-15 下午授权“复验 + 打包测量”（启动 LiteCut 做 T14 真机复验并跑 make-package）；后续操作前仍先问。
-- 不要问用户技术问题（“我是编程小白”）；需求不明确处按 SPEC 默认并记 issues。
+```powershell
+cd I:\software\LiteCut
+dotnet build LiteCut.slnx -c Release                       # 构建（0 警告）
+dotnet run --project tests\LiteCut.Tests -c Release        # 全量测试（自写 mini runner，不要加 --nologo！会被当过滤词）
+pwsh -NoProfile -File scripts\make-package.ps1            # publish → 绿色包 → 安装程序 → 3 次冷启动 + 空闲内存实测
+pwsh -NoProfile -File scripts\make-installer.ps1 -Version v0.9.0   # 只重出安装程序（-Nsis <makensis路径> 可指定）
+```
 
-## 未完成 / 待办
-1. I-58 已真机验证（2026-12-14）：根因 `TimelineControl.FilesDropped` 未订阅，已在 MainWindow 构造函数补订阅；拖 `测试\C0128.MP4` 到 V1 成功（证据 `.out\evidence\i58-explorer-drop-timeline.png`）。
-2. v0.2 A8→A1→A2 已交付：BeginEdit 可嵌套+同标签合并（I-66）、InsertAt/PasteAt(insert)/Ctrl+Shift+V（I-67）、RippleDeleteSelection/Shift+Delete/右键菜单（I-68）；`docs\VERIFY.md` T11 为人工验收步骤。
-3. v0.2.1（I-70 视频预览 + I-71 图片预览）已修复、构建、测试（70/70）并真机按 `docs\VERIFY.md` T12 全部复验通过（2026-12-14，用户授权关闭旧实例后执行；证据 `.out\evidence\i70-*.png`、`i71-image-preview.png`）；绿色包已重打并实测启动/内存（见上）。当前无 LiteCut 进程在运行。
-4. `docs\PR-MODEL.md` 剩余 A 级项未做：A7 轨道目标轨、A3 Roll、A4 Slip/Slide、A5 Q/W/E、A6 逐帧修剪、A9 空隙导航、A10 Speed 字段；B/C 级见 PR-MODEL。
-5. 若干鼠标交互条目按规矩标“待验”，见 `docs\VERIFY.md` 的 T4/T9/T10/T11。
-6. v0.2 候选：导出参数 UI 完善、更多格式兼容性测试、移动端后续（先安卓后鸿蒙）。
-7. Alpha_v0.1.0（I-72/I-73）已交付（2026-12-15）：音量滑条（±100 dB、0.5 dB、参考线+两端标识、全程拖动）已真机验证（只验证音量，证据 `.out\evidence\alpha-volume-100.png`、`alpha-volume-minus100.png`、`alpha-volume-0.5step.png`）；绿色包与 exe 安装程序已生成；安装程序按用户选择未在本机安装/卸载验证（见 VERIFY T13b）；冷启动/内存未重测。
-8. Alpha_v0.1.1（I-74..I-78）已交付（2026-12-15）：音量左右键/滚轮、代理默认 1920×1080@30 可在设置改、画质下拉整框可点、设置/导出标题栏统一、深色皮肤去“·PR”；全量 73/73、0 警告；已真机复验（T14，证据 `.out\evidence\alpha11-*.png`）；绿色包 99,381,446 B + 安装程序 69,640,203 B（未在本机安装/卸载）；冷启动 1010/892/893 ms、内存 162.6/123.6 MB。当前无 LiteCut 进程在运行（测试实例已关闭）。
-9. Alpha_v0.2.0（I-79..I-83）已交付（2026-12-16）：时间轴纵向滚动条 + 滚轮上下；水平滚动条像素化并随缩放联动；`PreviewSurface` 画面/文字拖动变换 + 属性“变换”；`T` 新建文字 + 文字属性（内容/字体/字号/粗斜体/行距/对齐/填充/描边/背景/阴影）+ 预览手柄 + 导出文字合成；工作区迁到 `I:\software\LiteCut`；Android 适配计划在 `I:\software\LiteCut-Android`（仅计划）。全量 79/79、0 警告；绿色包 99,402,549 B + 安装程序 69,637,099 B（未在本机安装/卸载）；冷启动 1518/1208/1177 ms、内存 164.3/127.6 MB；真机复验见 `docs\VERIFY.md` T15（逐项待人工复核的项也列在那里：手柄缩放/旋转、播放中文字预览、多层 z 序、纯文字/文字+图片/文字+纯音频导出、Ctrl+Z 一步撤销、删轨后滚动条隐藏、文字 PNG 临时目录清理）。当前无 LiteCut 进程在运行。
-10. 后续候选：A7 轨道目标轨、A3 Roll、A4 Slip/Slide、A5 Q/W/E、A6 逐帧修剪、A9 空隙导航、A10 Speed；变换/文字关键帧；PR 式时间轴纵向缩放条（时长标尺）；Android 端落地（先按 `I:\software\LiteCut-Android\docs\ANDROID-PLAN.md` 的 M0–M3 走）。
-11. **2026-12-19 用户决定：先做出第一版正式版 v1.0.0 再上传 GitHub**。计划见 `docs\V1.0-PLAN.md`（阶段 A 稳定化/T15 待复核项/文字临时 PNG 清理/启动余量 → 阶段 B PR-MODEL 剩余 A 级 A7→A9→A6→A5→A3→A10→A4 → 阶段 C 版本 v1.0.0、CHANGELOG/BUILD、fixtures 迁 `tests\fixtures`、NuGet 清理、LICENSE、README 刷新、干净克隆预演、打绿色包+安装程序、SHA256；最后 git init/commit/tag v1.0.0，**上传前等用户确认仓库名与公开/私有**）。尚未开始改代码；开工先做阶段 A。
+> **打包实测前必须没有正在运行的 LiteCut**：单实例互斥会让新进程直接退出，冷启动测不到（`Get-Process LiteCut` 查看；用户副本运行中先征得同意再关）。
+> 开发版运行：`src\LiteCut.App\bin\Release\net10.0-windows\LiteCut.exe [工程.lcproj 或媒体]`。
 
-12. Alpha_v0.2.1（I-84..I-96，2026-12-19 用户 14 条体验反馈）已交付并真机复验（T16，证据 `.tmp\alpha21-verify\` / `.out\evidence\alpha21-*.png`）：轨道分型计数、PR 式垃圾桶删除+编号同步+悬停反馈、预览代理预设增改删、6 套新皮肤+浅色柔化、繁体中文、导出默认/素材规格档、预览留白用面板底色+边缘/中线吸附、21:9 等序列自动适配、`,`/`.` 编辑点、打开语言/皮肤文件夹、图标核对为最新。87/87 测试、0 警告；绿色包 99,391,960 B + 安装程序 69,693,479 B（未在本机安装/卸载）；冷启动 1026/910/891 ms、内存 168.6/128.0 MB。**`docs\V1.0-PLAN.md` 的 v1.0.0 流程因用户 2026-12-19 说“先不急着出正式版，我还有些东西没调好”而暂缓**——开始正式版前先确认用户是否还有反馈（版本号保持测试版；Android 端与电脑端版本号同步为 Alpha_v0.2.1）。
+目录地图：
 
-13. Alpha_v0.2.1a（I-97..I-101，2026-12-19）已交付并真机复验（T17）：内置语言/皮肤单文件化到 lang\、skins\（简繁相邻、文件覆盖内置仍 BuiltIn 不带 *）；配置/缓存/代理/临时/日志收进 <exe>\Config 并复制迁移旧数据（非破坏）；工具栏垃圾桶改 PR 线性图标；exe 图标核对最新（另加 icon-16 资源）。90/90 测试、0 警告；绿色包 99,415,942 B、安装程序 69,681,048 B；冷启动 1105/918/896 ms、内存 166.0/127.8 MB。证据 .out\evidence\alpha21a-*.png。当前无 LiteCut 进程。
-14. Alpha_v0.2.1a 补丁（I-102，2026-12-19 晚）：繁体语言代码 zh-TW → zh-TC（lang\zh-TC.json、Locale=zh-TC、旧偏好自动迁移），测试 91/91；重打包 zip 99,415,954 B / setup 69,697,326 B；冷启动/内存未重测（用户实例 8252 在运行，未关）。**下一版待办（I-103，用户明确要求留到下一版）：英文界面模式下皮肤列表名称仍为中文，需本地化皮肤名。**
-15. 下一版待办（I-104，用户 2026-12-19 说“先攒着，别急做”）：用户测试文件夹 `C:\Users\Administrator\Desktop\新建文件夹\LiteCut.exe` 在 Explorer **大图标/超大图标**下仍显示老图标（该 exe 是 Alpha_v0.2.1a / 0.2.1.1 / 13:12:04；ico 解析的 128/256 帧视觉是新版，32px 抽取也新）。下版排查：exe 的 RT_GROUP_ICON 是否真含 128/256 PNG 帧、Explorer 图标缓存、按 256 尺寸抽 exe 图标比对；必要时用 `图标\LiteCut_256.png` 重新生成 ico。
+- `src\LiteCut.Core\`：`AppInfo.cs`（版本号）、`Model\ProjectModels.cs`（`.lcproj` 模型）、`Model\ClipEffects.cs`（TransformState/TextState）、`Model\ClipVolume.cs`（±100 / 0.5 步）、`Editing\EditSession.cs` + `EditPoints.cs`（事务撤销、编辑与 PR 内核）、`Media\`（SequenceComposition、ProxyService、WaveformCache、VideoPumpPolicy 等）、`Export\`（ExportPlanner/ExportService/ExportPresets/ExportSettings）、`I18n\`、`Skin\`、`Config\`（AppPaths/Preferences）、`Serialization\ProjectStore.cs`。
+- `src\LiteCut.App\`：`MainWindow.xaml(.cs)`（主窗、快捷键 `Window_PreviewKeyDown`）、`TimelineControl.cs`（时间轴绘制/鼠标/拖动 Roll/Trim/Move/目标轨灯）、`SettingsWindow`、`ExportWindow`、`lang\*.json`、`skins\*.json`。
+- `tests\LiteCut.Tests\`：`TestRunner.cs`（mini 框架，`Check.Equal/True/Contains`）、`EditingTests.cs`、`PrModelTests.cs`、`SequenceCompositionTests.cs`、`ExportTests.cs`、`CoreTests.cs`、`PlaybackTests.cs` 等；夹具在 `tests\fixtures\`（`TestPaths.FixturesRoot`，不再依赖 `.tmp\fixtures`）。
+- `scripts\make-package.ps1`、`scripts\make-installer.ps1`、`scripts\installer.nsi`、`scripts\zh-CN.nlf` 等；`docs\`（SPEC、PR-MODEL、PR-功能全解、VERIFY、REPORT、HANDOFF、V1.0-PLAN、images）；`dist\`（发布产物 + SHA256SUMS）；`.out\evidence\`（验收截图）；`.tmp\`（临时：发布目录 publish、测试工程、GUI 自动化脚本、NSIS；不入库，可清）。
+- GUI 自动化工具（用户授权时才用）：`.tmp\alpha40-verify\ui2.ps1`（UIA 文本读取/点击/按键/截图；窗口坐标=rect + 偏移；WPF 上 UIA 拖滑块需抓 Thumb 矩形；中文输入法会截走裸字母键，可对窗口线程临时切 en-IE 键盘布局后还原）。**别在用户正在操作的桌面上盲发键鼠**；一旦 `focus` 不是前景窗口就停手。
 
-## 踩坑记住
-- PowerShell 双引号里 `\"` 会写成字面反斜杠，C# 源码补丁一律用单引号 here-string 或文件替换，改完立刻 build。
-- 中文/空格路径用带引号参数；ffmpeg 的 -ss/-i 顺序、滤镜脚本 `-filter_complex_script`；代理 `-progress pipe:1` 解析 `out_time_us=`。
-- ffmpeg 不要同时用 `-ss X` 和 `-re`：-re 会让起播延迟≈X 的真实时间（-ss 1.084s 首帧 1719 ms）；实时播放要全速解码、自己按帧节拍控速、落后丢帧。
-- 图片剪辑是 `ClipKind.Image`：`SequenceComposition.VideoAt` 若只认 `ClipKind.Video` 会导致图片剪辑预览/播放黑屏（I-71）；播放期图片分支别每 tick 重读文件。
-- 模拟点击 LiteCut 预览条按钮别写死坐标：状态文本（如“已到结尾”“播放中”）会让居中播放条横向移动，用 UIA 按按钮名（▶/⏸）+ InvokePattern 更稳；QualityCombo 支持 SetFocus 后 VK_UP 切换。
-- 拖音量滑条要用 UIA 找 Slider 下的 Thumb 的 BoundingRectangle 中心再拖（直接点滑条中段会落在 Thumb 两侧的 RepeatButton 上，只会按 LargeChange 跳，不会跟随鼠标）。WPF 坐标用屏幕物理坐标；PowerShell 里 `function f()` 要写 `function f { }`、字符串里调用函数写 `$(f)` 不写 `$(f())`。
-- NSIS 安装程序：`Unicode true` 的 `.nsi` 与 `SimpChinese.nlf`/`.nsh` 都必须是 UTF-8 **带 BOM**；无 BOM 会报 `Bad text encoding` 或宏内 `unterminated string`。NSIS 语言文件本身是 UTF-8 无 BOM，别当 GBK 转（会转成乱码并吞掉引号）；`make-installer.ps1` 已自动补 BOM。
-- UIA 驱动 WPF：设置/导出这类自绘标题栏窗口的 `Name` 可能不由 UIA 树直接给出（`RootElement` 的 Children 里可能不列 owned window），要用 Win32 `EnumWindows` 按 pid 找窗口句柄再 `AutomationElement.FromHandle`；按钮按名称找（`应用`/`关闭`/`—`/`□`/`✕`）比写坐标稳。
-- 文件对话框（WPF 的 `Microsoft.Win32.OpenFileDialog`）：`Alt+N` 不一定把焦点送到“文件名”，且 UIA 里大量文件列表项都是 Edit；最稳是点击对话框底部“文件名(N)”文本框（相对约 500,660）→ Ctrl+A → 粘路径 → Enter。
-- 随包 `tools\ffmpeg\` 只有 `ffmpeg.exe`（无 ffprobe）；自检 `ffprobe:false` 正常。查代理分辨率/帧率用 `ffmpeg -hide_banner -i <proxy>` 看 stderr 的 Stream 行。
-- UIA 读写代理设置：设置→通用页的数值框是 Edit，`ValuePattern.SetValue` 后点“应用”；保存写 `<exe所在目录>\Config\preferences.json`（含 `proxyWidth/proxyHeight/proxyFps`），改完记得改回默认 1920/1080/30 再关闭。
-- i18n JSON 键必须在 `strings` 对象内（曾误加到根层导致缺键）；增键后 zh/en 必须成对（测试会校验键奇偶）。
-- WPF 右键菜单/弹窗是独立顶层窗口，`screenshot_capture` 的 window 模式看不到，要 fullscreen；PrintWindow 截图不影响前台，但模拟点击前先把窗口 SetForegroundWindow 并确认前景。
-- 修改 XAML 时注意 CRLF/换行与 Grid.RowDefinitions 顺序；时间轴滚动条占 Grid 第 3 行。
-- 自定义控件（`TimelineControl`）自己算 `DesiredSize` 时，有限高度下要返回可用高度，不要把内容高往上顶（I-79 的 `VerticalMaximum` 归零死循环就是这么来的）。
-- `Themes\BaseStyles.xaml` 里隐式 `Style TargetType="ScrollBar"` 写死了 `Height=8` 且是横向模板 → 任何纵向滚动条（包括 ScrollViewer 里的）都会只有 8px 高；需要纵向条时显式给 `Style="{StaticResource VerticalScrollBar}"`。
-- 预览/导出共用 `LayerGeometry.LayerMatrix` + `TextLayerRenderer`（都按序列像素坐标），改其中一个时同步检查另一个；`TextLayerRenderer.RenderPng` 的透明底是 `Pbgra32`，`ExportPlanner` 用 `overlay` 不用 `blend`。
-- 导出文字层临时文件在 `<exe所在目录>\Config\temp\text-layers\<clipId>.png`（导出时 UI 线程同步渲染，导出分辨率），`ExportWindow` 没清理它（导出 session 目录会被 ExportService 清理）。
-- 测试里读文件时注意 `Clip.TrackId` 不存在（用 `Track.Id`）；写新测试要在 `tests\LiteCut.Tests\Program.cs` 或对应 *Tests.cs 的 `TestRunner.Add` 里注册。
+## 3. 维护规矩（用户明确要求的，照做）
 
-- 轨道头 hover/点击是 `TimelineControl` 自绘：`MuteRect`（x=HeaderWidth-46）/`DeleteRect`（x=HeaderWidth-24, 18×16, top+6）；悬停底色由 `_hoverHeaderButton`（0 无/1 M-V/2 删除）决定，ToolTip 用 key `track.muteTip`/`track.deleteTip`；`hover-delete.png` 的裁图坐标（窗口 1280×820、1080p 4 轨）V1 垃圾桶 (89,568)、V2 (89,622)、A1 (89,677)、A2 (89,731)——窗口移动后要换算屏幕坐标。
-- UIA `SelectionItemPattern.Select()` 可直接切设置里的 `CategoryList`/`SkinList`/`LanguageList`；WPF ComboBox 的 ListItem 不展开时不在树里，所以代理预设用按钮+文本框（`ProxyNameBox/WidthBox/HeightBox/FpsBox`、`添加为新预设`/`保存修改`/`删除预设`）验证。
-- 拖动小字号文字层时手柄命中半径 7px 可能盖住中心点：框只有 35×21 px 时点中心会抓到角手柄变成缩放（ScaleY 变 42.93），要大字号或先点“重置变换”；吸附验证：240px 字号文字（包围盒宽 480）拖到左缘后 `PropX=240`（=半宽）即左边缘贴 0。
-- `PreviewSurface` 的 `SnapPx=8` 是设备像素，换算序列阈值 `8*seq.Width/stage.Width`；只对 Move 生效（Scale/Rotate 清参考线）；对齐线取包围盒 min/mid/max 与 [0, seq.W/2, seq.W]（Y 同理）。
-- 编辑点跳转用 `EditPoints.All` = {0} ∪ 每剪辑 Start/End ∪ SequenceEndUs（去重升序）；`,/`.` 在 `Window_PreviewKeyDown` 非 Ctrl 分支，别抢 Ctrl+, 的设置快捷键。
-- 代理代理预设存在 `preferences.json` 的 `proxyPresets`/`selectedProxyPreset`（`proxyWidth/Height/Fps` 保留兼容）；测试后记得删掉自建预设并切回 1080p。
+1. **不要问技术问题**：按 `docs\SPEC.md` / `docs\PR-MODEL.md` 的默认值自行实现，把决定和理由写进 issues/REPORT/HANDOFF。用户偏好省字、少流程、干完收手。
+2. **动用户电脑前先问**：安装/卸载、关闭用户正在跑的 LiteCut、清 Explorer 图标缓存/重启 explorer、模拟器或系统设置、键鼠自动化。用户在场时尽量只做读操作与测试工程内的操作。
+3. **流程固定**：`dotnet build`（0 警告）→ 全量测试（**不许删测试、跳测试或降低验收标准**；失败先定位修复）→ 打包（绿色包 + 安装程序，测试冷启动/内存）→ 更新 `issues.md`、`docs\VERIFY.md`、`docs\REPORT.md`、`docs\HANDOFF.md`（按需 README/CHANGELOG）→ commit/push → 必要时 GitHub Release。
+4. **约束**：只调用外部 ffmpeg（不引入解码/编码库）；冷启动 < 2 s、体积 < 300 MB、内存 < 300 MB（当前值见上）；代码 MIT + 随包 ffmpeg GPLv3（`THIRD-PARTY-NOTICES.md`、`LICENSE` 不得删）。
+5. **版本号**：现在继续 `v0.9.x`；`v1.0.0` 等 Android 手机版出来后再发（用户原话：「版本号是v0.9.0，等手机版出来再发v1.0.0」）。改版本号四处一起改：`src\LiteCut.Core\AppInfo.cs`、`src\LiteCut.App\LiteCut.App.csproj`（Version / AssemblyVersion / FileVersion / InformationalVersion）、`scripts\make-package.ps1` 的 `$versionLabel`、`scripts\make-installer.ps1` 的 `-Version` 默认值。
+6. 中文交流；汇报用实测数字与截图路径；没验证的就写「未验证」。
+
+## 4. 下次发布怎么做（照这个顺序）
+
+1. 改码 → 测试 → 更新文档/CHANGELOG → 四处版本号 → `make-package.ps1`（顺手看冷启动与内存是否仍达标）→ 核对 `Get-FileHash -Algorithm SHA256 dist\<核心文件>`，改写 `dist\SHA256SUMS.txt` 前两行（新文件名+hash）。
+2. `git add/commit`，`git push origin main`；打 annotated tag 并 `git push origin <tag>`（如 `git tag -a v0.9.1 -m "v0.9.1"`）。代理偶尔 502，重试即可。
+3. GitHub Release：本机**没有 gh CLI**；用 `git credential fill`（`protocol=https`、`host=github.com`，账号 playfox2025）取 40 位 token，**只放在脚本变量里，不写进仓库/日志/命令行历史**：
+   - `POST https://api.github.com/repos/playfox2025/LiteCut/releases`（`tag_name`、`target_commitish: "main"`、`name`、`body`（中英双语：副题、截图、下载表、SHA-256、亮点、链接）、`draft:false`、`prerelease:false`）→ 返回 release `id`。
+   - `POST https://uploads.github.com/repos/playfox2025/LiteCut/releases/<id>/assets?name=<文件名>`（`Content-Type: application/octet-stream`、`Authorization: Bearer <token>`）上传绿色包、安装程序、`SHA256SUMS.txt`；复核返回的 `digest`（`sha256:…`）与本地一致；`GET …/releases/tags/<tag>` 看 `assets`。
+   - Release 正文模板可参考 `.tmp\alpha50-verify\release-body.md`（如果还在）；`v0.9.0` 的 Release 名称是 `LiteCut v0.9.0 — 轻量级 PR 风格桌面视频剪辑器 | Lightweight PR-style desktop video editor`。
+4. 可选：PATCH 仓库 description/homepage/topics（`v0.9.0` 已设置：描述含中英、topics 8 个）。
+5. 发完在 `.out\evidence` 留新版本截图（README 图来自 v0.9.0 安装版的「演示工程」），并同步 README 的版本/特性描述。
+
+## 5. 已知遗留 / 可继续做的事（按优先级）
+
+- **I-118 中文输入法拦截裸字母快捷键**：中文输入法中文模式下，Q/W/E 等裸字母在自动化下发时被 IME 截走（切英文输入法，或把 LiteCut 线程键盘输入语言临时切换后立即生效；Ctrl 组合键不受影响）。下一步：评估在 `Window_PreviewKeyDown`/InputBindings 处理 `ImeProcessedKey`、或至少提示用英文输入；已记录 `issues.md`。
+- **A10 Speed ≠ 1**：只有字段/夹取（0.1..20）/`SourceSpanUs=round(dur×speed)`/导出与属性面板提示（`speed-not-rendered:<id>`）；**没有变速渲染、没有 UI 设置入口**（改 JSON 才见）。T18 第 8 步（手改 speed=2 看提示）尚未人工逐项看，测试已覆盖。
+- **T15 待复核项未逐项人工复核**（清单见 `docs\VERIFY.md` T15）：预览手柄连续操作、拖动吸附线、文字面板滚动、导出文字层临时目录清理、播放中带文字预览等。其中一些在后续版本已复查，接手时按 VERIFY 最新记录为准。
+- **卸载未真机执行**：安装（`/S /D=`）→ 启动已验证；`Uninstall.exe` 卸载流程没实跑过；清图标缓存后只确认了安装文件夹的大/超大图标，桌面/开始菜单快捷方式图标未单独核对。
+- **Roll 提交后状态栏残留**「滑动需要左右紧邻的剪辑」（仅观感；`issues.md` 末尾有记录，未修）。
+- 功能上 `docs\PR-MODEL.md`、`docs\PR-功能全解.md`、`docs\V1.0-PLAN.md` 是后续更新路标；当前导出支持 13 个预设（MP4 H.264/AAC 等），后续可继续做用户反馈的功能与打磨。
+- **Android**：`I:\software\LiteCut-Android` 只有 `README.md`、`docs\ANDROID-PLAN.md`、`docs\ANDROID-DEV-PROMPT.md`（2026-12-19 写的完整开发提示词，交给另一个会话）；尚无 Android 工程代码/APK。模拟器 `F:\MuMu\MuMuPlayer\nx_main`（x86_64，带 adb.exe/MuMuManager.exe），动前先问。
+
+## 6. 接手第一件事
+
+1. `git -C I:\software\LiteCut status --short`、`git log --oneline -6`（应为干净的 main `5333138`）—— 工作区若脏或别人动过，先看 `git diff` 再决定。
+2. 看 `issues.md` 末尾（最新记录到 I-118/T18 续测）、`docs\VERIFY.md` 的 T18 与 T15、`docs\REPORT.md` 末尾。
+3. 跑 `dotnet build LiteCut.slnx -c Release` 与 `dotnet run --project tests\LiteCut.Tests -c Release`，确认仍 0 警告、112/112（跑测试前别启动 LiteCut 实例；不需要联网）。
+4. 等用户新需求/反馈后，按第 3 节流程走：改 → build → 全量测试 → 打包 → 文档 → commit/push（→ Release）。
+5. 需要历史细节（每个 Alpha 版本改了什么、为什么、踩过哪些坑）查归档 `docs\archive\HANDOFF-2026-12-19.md`、`docs\REPORT.md`、`issues.md`。

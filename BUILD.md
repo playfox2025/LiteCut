@@ -24,7 +24,7 @@ dotnet run --project tests\LiteCut.Tests -c Release
 
 - 测试是自写的 mini 测试框架（`tests\LiteCut.Tests\TestRunner.cs`），**不要加 `--nologo`**（会被当成过滤词）。
 - 测试夹具已随仓库提交在 `tests\fixtures\`（`fixture-lcproj.lcproj` + `测试 素材\`），不需要 `.tmp\fixtures`。
-- 默认值：110 条用例；含真实 ffmpeg 导出（13 个预设）、取消/清理、代理、波形、撤销栈、PR 风格编辑内核。
+- 默认值：112 条用例（v0.9.0 发布后为 112；含 I-115/116/117 回归）；含真实 ffmpeg 导出（13 个预设）、取消/清理、代理、波形、撤销栈、PR 风格编辑内核。
 
 ## 打包（绿色包 + 安装程序 + 冷启动/内存实测）
 
