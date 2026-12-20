@@ -64,7 +64,7 @@ pwsh -NoProfile -File scripts\make-installer.ps1 -Version v0.9.1-12201505   # �
 2. **动用户电脑前先问**：安装/卸载、关闭用户正在跑的 LiteCut、清 Explorer 图标缓存/重启 explorer、模拟器或系统设置、键鼠自动化。用户在场时尽量只做读操作与测试工程内的操作。
 3. **流程固定**：`dotnet build`（0 警告）→ 全量测试（**不许删测试、跳测试或降低验收标准**；失败先定位修复）→ 打包（绿色包 + 安装程序，测试冷启动/内存）→ 更新 `issues.md`、`docs\VERIFY.md`、`docs\REPORT.md`、`docs\HANDOFF.md`（按需 README/CHANGELOG）→ commit/push → 必要时 GitHub Release。
 4. **约束**：只调用外部 ffmpeg（不引入解码/编码库）；冷启动 < 2 s、体积 < 300 MB、内存 < 300 MB（当前值见上）；代码 MIT + 随包 ffmpeg GPLv3（`THIRD-PARTY-NOTICES.md`、`LICENSE` 不得删）。
-5. **版本号**：现在继续 `v0.9.x`；`v1.0.0` 等 Android 手机版出来后再发（用户原话：「版本号是v0.9.0，等手机版出来再发v1.0.0」）。改版本号四处一起改：`src\LiteCut.Core\AppInfo.cs`、`src\LiteCut.App\LiteCut.App.csproj`（Version / AssemblyVersion / FileVersion / InformationalVersion）、`scripts\make-package.ps1` 的 `$versionLabel`、`scripts\make-installer.ps1` 的 `-Version` 默认值（外加 `scripts\installer.nsi` 的 `VERSION`/`OUT_FILE` 默认值、`make-package.ps1` 里绿色包文件名随 `$versionLabel` 自动变）。**小修复（bugfix/打包口径调整）不升 x.y.z**：沿用原版本号，后面加 `-MMDDHHMM` 尾缀（月-日-时-分，取打包/发布当时，如 `v0.9.1-12201505`）；只有功能更新或较大改动才升 x.y.z。此时 csproj 的 `Version`/`InformationalVersion` 带尾缀（`0.9.1-12201505` / `v0.9.1-12201505`），`AssemblyVersion`/`FileVersion` 保持纯数字 `0.9.1.0`。
+5. **版本号**：现在继续 `v0.9.x`；`v1.0.0` 等 Android 手机版出来后再发（用户原话：「版本号是v0.9.0，等手机版出来再发v1.0.0」）。改版本号四处一起改：`src\LiteCut.Core\AppInfo.cs`、`src\LiteCut.App\LiteCut.App.csproj`（Version / AssemblyVersion / FileVersion / InformationalVersion）、`scripts\make-package.ps1` 的 `$versionLabel`、`scripts\make-installer.ps1` 的 `-Version` 默认值（外加 `scripts\installer.nsi` 的 `VERSION`/`OUT_FILE` 默认值、`make-package.ps1` 里绿色包文件名随 `$versionLabel` 自动变）。**小修复（bugfix/打包口径调整）不升 x.y.z**：沿用原版本号，后面加 `-MMDDHHMM` 尾缀（月-日-时-分，取打包/发布当时，如 `v0.9.1-12201505`）；只有功能更新或较大改动才升 x.y.z。此时 csproj 的 `Version`/`InformationalVersion` 带尾缀（`0.9.1-12201505` / `v0.9.1-12201505`），`AssemblyVersion`/`FileVersion` 保持纯数字 `0.9.1.0`。**测试版（加试验性功能 / 改底层结构、要先测的版本）**：用 `Alpha_` + 对应正式版版本号，例如现时点要做大改就先叫 `Alpha_v0.9.1`；测试版 Release 标 `prerelease:true`（见 §4.6 留存规矩），稳定后再发对应的正式版。
 6. 中文交流；汇报用实测数字与截图路径；没验证的就写「未验证」。
 
 ## 4. 下次发布怎么做（照这个顺序）
@@ -78,7 +78,7 @@ pwsh -NoProfile -File scripts\make-installer.ps1 -Version v0.9.1-12201505   # �
    - v0.9.1 时 `git push origin v0.9.1` 经本地代理连续 502（`main` 推送正常），改走 REST：`POST /git/tags`（tag、message、object=main commit sha、type=commit）→ `sha`；`POST /git/refs`（ref=`refs/tags/v0.9.1`、sha=tag object）→ 建好远端 annotated tag；随后正常建 Release 即可。`uploads.github.com` 上传附件走 PowerShell `Invoke-RestMethod -InFile` 正常。
 4. 可选：PATCH 仓库 description/homepage/topics（`v0.9.0` 已设置：描述含中英、topics 8 个）。
 5. 发完在 `.out\evidence` 留新版本截图（README 图来自 v0.9.0 安装版的「演示工程」），并同步 README 的版本/特性描述。
-6. **Release 留存规矩（用户 2026-12-20 定）**：**稳定版全部保留**（正式 Release，`prerelease:false`，含 `-MMDDHHMM` 小修复版，不删旧稳定版）；**测试版以后如有上传，只保留最新 3 版** —— 每发一个新测试版就把第 4 个及更旧的测试版（Release 连同附件）删掉，git tag / 提交历史不动。测试版发布时在 GitHub Release 标 `prerelease:true`（版本名/说明里写明测试版），以便与稳定版区分、按此规则清理。
+6. **Release 留存规矩（用户 2026-12-20 定）**：**稳定版全部保留**（正式 Release，`prerelease:false`，含 `-MMDDHHMM` 小修复版，不删旧稳定版）；**测试版以后如有上传，只保留最新 3 版** —— 每发一个新测试版就把第 4 个及更旧的测试版（Release 连同附件）删掉，git tag / 提交历史不动。测试版发布时在 GitHub Release 标 `prerelease:true`（版本名/说明里写明测试版），以便与稳定版区分、按此规则清理。测试版命名用 `Alpha_` + 对应正式版版本号，如现时点大改的测试版叫 `Alpha_v0.9.1`。
 
 ## 5. 已知遗留 / 可继续做的事（按优先级）
 

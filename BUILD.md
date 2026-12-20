@@ -51,7 +51,7 @@ pwsh -NoProfile -File scripts\make-installer.ps1 -Version v0.9.1-12201505
 `src\LiteCut.App\LiteCut.App.csproj`（`Version` / `AssemblyVersion` / `FileVersion` / `InformationalVersion`）、
 `scripts\make-package.ps1` 的 `$versionLabel`、`scripts\make-installer.ps1` 的 `-Version` 默认值。`scripts\installer.nsi` 的 `VERSION`/`OUT_FILE` 默认值也同步改，且该文件必须保持 UTF-8 BOM。
 
-小修复（bugfix）**不升 x.y.z**：沿用原版本号加 `-MMDDHHMM` 尾缀（月日时分，打包当时），例如 `v0.9.1-12201505`；`AssemblyVersion`/`FileVersion` 保持纯数字 `0.9.1.0`，`Version` 写 `0.9.1-12201505`，`InformationalVersion` 写 `v0.9.1-12201505`。
+小修复（bugfix）**不升 x.y.z**：沿用原版本号加 `-MMDDHHMM` 尾缀（月日时分，打包当时），例如 `v0.9.1-12201505`；`AssemblyVersion`/`FileVersion` 保持纯数字 `0.9.1.0`，`Version` 写 `0.9.1-12201505`，`InformationalVersion` 写 `v0.9.1-12201505`。测试版（试验性功能 / 改底层结构先测）用 `Alpha_` + 对应正式版版本号，例如现时点大改叫 `Alpha_v0.9.1`；测试版 Release 标 `prerelease:true`，只留最新 3 版。
 
 ## 运行（开发）
 
