@@ -9,25 +9,54 @@ namespace LiteCut.Core.Config;
 /// <summary>%LOCALAPPDATA%\LiteCut\preferences.json：语言、皮肤、最近工程（SPEC §5.2）。</summary>
 public sealed class Preferences
 {
+    /// <summary>预览来源的特殊值：原画（直接解码原素材）。其余值都是某个代理预设的 Id。</summary>
+    public const string SourceOriginal = "original";
+
     public string Schema { get; set; } = AppInfo.PreferencesSchema;
     public int Version { get; set; } = 1;
     public string Language { get; set; } = "";
     public string Skin { get; set; } = "dark-pro";
-    /// <summary>预览抽帧档位：auto / high / medium / low。</summary>
-    public string PreviewQuality { get; set; } = "auto";
-    /// <summary>预览代理生成参数：默认 1920×1080 @ 30 fps（用户 2026-12-15 需求）。</summary>
+    /// <summary>
+    /// 预览来源：<see cref="SourceOriginal"/>（原画）或某个代理预设的 Id。默认原画。
+    /// 与 ProxyPresets 的列表顺序一起构成「设置列表 / 预览快捷选择器 / 实际取帧」的唯一事实源。
+    /// </summary>
+    public string PreviewSource { get; set; } = "";
+    /// <summary>旧版预览抽帧档位：auto / high / medium / low。只读迁移，不再写回。</summary>
+    public string? PreviewQuality { get; set; }
+    /// <summary>兼容旧文件的派生字段：当前选中预设的宽/高/帧率（选中原画时为首个预设的值）。</summary>
     public int ProxyWidth { get; set; } = 1920;
     public int ProxyHeight { get; set; } = 1080;
     public int ProxyFps { get; set; } = 30;
-    /// <summary>预览代理预设列表（参考语言列表的“选择 + 可直接添加/修改”方式；用户 2026-12-19 需求）。</summary>
+    /// <summary>预览代理预设列表；列表顺序即显示顺序（设置列表与快捷选择器一致）。</summary>
     public List<ProxyPreset> ProxyPresets { get; set; } = new();
-    /// <summary>当前生效的代理预设 Id；导入媒体时按 ProxyWidth/Height/Fps（已同步为预设值）生成代理。</summary>
+    /// <summary>兼容旧文件：由 PreviewSource 派生（选中预设时为该 Id，原画时为空）。</summary>
     public string ProxyPresetId { get; set; } = "";
     /// <summary>日志目录覆盖；空 = 程序目录\logs。</summary>
     public string LogDirectory { get; set; } = "";
     public List<string> RecentProjects { get; set; } = new();
     public string? LastProjectPath { get; set; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extensions { get; set; }
+
+    /// <summary>当前选中的代理预设；预览来源为原画（或 Id 失效）时为 null。</summary>
+    [JsonIgnore]
+    public ProxyPreset? ActivePreset =>
+        string.Equals(PreviewSource, SourceOriginal, StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(PreviewSource)
+            ? null
+            : ProxyPresets.FirstOrDefault(p => string.Equals(p.Id, PreviewSource, StringComparison.OrdinalIgnoreCase));
+
+    [JsonIgnore] public bool IsOriginalSource => ActivePreset is null;
+
+    /// <summary>把预设列表中的一个预设移动到新的最终下标；越界夹取，原位/无效返回 false。</summary>
+    public static bool MovePreset(List<ProxyPreset> list, int from, int to)
+    {
+        if (list is null || from < 0 || from >= list.Count) return false;
+        to = Math.Clamp(to, 0, list.Count - 1);
+        if (from == to) return false;
+        var item = list[from];
+        list.RemoveAt(from);
+        list.Insert(to, item);
+        return true;
+    }
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -88,7 +117,9 @@ public sealed class Preferences
         // 繁体 locale 统一为 zh-TC（旧版偏好里存过 zh-TW 的自动迁移）。
         if (string.Equals(Language, "zh-TW", StringComparison.OrdinalIgnoreCase)) Language = "zh-TC";
         Skin = string.IsNullOrWhiteSpace(Skin) ? "dark-pro" : Skin.Trim();
-        PreviewQuality = PreviewQuality is "high" or "medium" or "low" ? PreviewQuality : "auto";
+        var legacyQuality = (PreviewQuality ?? "").Trim().ToLowerInvariant();
+        var legacySource = (PreviewSource ?? "").Trim();
+        var legacyPresetId = (ProxyPresetId ?? "").Trim();
         var legacyW = ProxyService.NormalizeDimension(ProxyWidth, ProxyService.DefaultWidth, ProxyService.MinWidth, ProxyService.MaxWidth);
         var legacyH = ProxyService.NormalizeDimension(ProxyHeight, ProxyService.DefaultHeight, ProxyService.MinHeight, ProxyService.MaxHeight);
         var legacyFps = ProxyService.NormalizeFps(ProxyFps);
@@ -117,15 +148,39 @@ public sealed class Preferences
                 presets.Add(new ProxyPreset { Id = "custom", Name = "自定义", Width = legacyW, Height = legacyH, Fps = legacyFps });
         }
         ProxyPresets = presets;
-        var active = presets.FirstOrDefault(p => string.Equals(p.Id, ProxyPresetId, StringComparison.OrdinalIgnoreCase));
-        if (active is null)
+
+        // PreviewSource 是唯一事实源；旧文件（没有该字段）按旧预览画质 / 旧预设 Id 迁移一次。
+        string source;
+        if (legacySource.Length > 0)
         {
-            active = presets.FirstOrDefault(p => p.Width == legacyW && p.Height == legacyH && p.Fps == legacyFps) ?? presets[0];
-            ProxyPresetId = active.Id;
+            if (string.Equals(legacySource, SourceOriginal, StringComparison.OrdinalIgnoreCase))
+                source = SourceOriginal;
+            else
+                source = presets.FirstOrDefault(p => string.Equals(p.Id, legacySource, StringComparison.OrdinalIgnoreCase))?.Id ?? SourceOriginal;
         }
-        ProxyWidth = active.Width;
-        ProxyHeight = active.Height;
-        ProxyFps = active.Fps;
+        else if (legacyQuality is "high" or "medium" or "low")
+        {
+            var wantId = legacyQuality switch { "high" => "1080p", "medium" => "720p", _ => "540p" };
+            source = presets.FirstOrDefault(p => string.Equals(p.Id, wantId, StringComparison.OrdinalIgnoreCase))?.Id ?? SourceOriginal;
+        }
+        else if (PreviewQuality is null && legacyPresetId.Length > 0)
+        {
+            // 更早的旧文件只有 ProxyPresetId、没有 PreviewQuality：认它选中的预设。
+            source = presets.FirstOrDefault(p => string.Equals(p.Id, legacyPresetId, StringComparison.OrdinalIgnoreCase))?.Id ?? SourceOriginal;
+        }
+        else
+        {
+            // auto / 空 / 未知 → 原画（不再有「自动」档位）。
+            source = SourceOriginal;
+        }
+        PreviewSource = source;
+        var active = presets.FirstOrDefault(p => string.Equals(p.Id, source, StringComparison.OrdinalIgnoreCase));
+        ProxyPresetId = active?.Id ?? "";
+        var derived = active ?? presets[0];
+        ProxyWidth = derived.Width;
+        ProxyHeight = derived.Height;
+        ProxyFps = derived.Fps;
+        PreviewQuality = null;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var list = new List<string>();
         foreach (var p in RecentProjects ?? new List<string>())

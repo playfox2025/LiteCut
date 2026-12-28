@@ -151,78 +151,111 @@ public static class CoreTests
             Check.Equal(@"C:\p10.lcproj", prefs.RecentProjects[0], "重复项提到最前");
         });
 
-        TestRunner.Add("prefs: 预览代理默认 1920×1080@30，越界回默认、奇数取偶", () =>
+        TestRunner.Add("prefs: 预览来源默认原画，旧画质/旧预设只迁移一次", () =>
         {
-            var prefs = new Preferences();
-            Check.Equal(1920, prefs.ProxyWidth, "默认代理宽 1920");
-            Check.Equal(1080, prefs.ProxyHeight, "默认代理高 1080");
-            Check.Equal(30, prefs.ProxyFps, "默认代理帧率 30");
-            prefs.ProxyWidth = 1281;
-            prefs.ProxyHeight = 721;
-            prefs.ProxyFps = 60;
-            prefs.Normalize();
-            Check.Equal(1280, prefs.ProxyWidth, "奇数宽取偶");
-            Check.Equal(720, prefs.ProxyHeight, "奇数高取偶");
-            Check.Equal(60, prefs.ProxyFps, "帧率保留");
-            // 预设列表为空时回到旧版行为：按 flat 字段归一化并播种内置三档。
-            prefs.ProxyPresets = new();
-            prefs.ProxyPresetId = "";
-            prefs.ProxyWidth = 10;
-            prefs.ProxyFps = 0;
-            prefs.Normalize();
-            Check.Equal(1920, prefs.ProxyWidth, "过小宽回默认");
-            Check.Equal(30, prefs.ProxyFps, "0 帧率回默认 30");
-            Check.True(prefs.ProxyPresets.Any(p => p.Id == "custom" && p.Width == 1920 && p.Fps == 30), "旧版自定义值保留为自定义预设");
-            prefs.ProxyFps = 500;
-            prefs.Normalize();
-            Check.Equal(30, prefs.ProxyFps, "过大帧率回默认 30");
+            var d = new Preferences();
+            d.Normalize();
+            Check.Equal(Preferences.SourceOriginal, d.PreviewSource, "默认原画");
+            Check.True(d.IsOriginalSource, "默认原画来源");
+            Check.True(d.ActivePreset is null, "原画时无当前预设");
+            Check.Equal(3, d.ProxyPresets.Count, "默认三档预设");
+            Check.Equal("1080p", d.ProxyPresets[0].Id, "首档 1080p");
+            Check.Equal("720p", d.ProxyPresets[1].Id, "第二档 720p");
+            Check.Equal("540p", d.ProxyPresets[2].Id, "第三档 540p");
+            Check.Equal(1920, d.ProxyWidth, "原画时兼容字段取首档宽");
+            Check.Equal(1080, d.ProxyHeight, "原画时兼容字段取首档高");
+            Check.Equal(30, d.ProxyFps, "原画时兼容字段取首档帧率");
 
-            var path = Path.Combine(TempDir(), "preferences.json");
+            var med = new Preferences { PreviewQuality = "medium" };
+            med.Normalize();
+            Check.Equal("720p", med.PreviewSource, "旧「中」画质迁移到 720p 预设");
+            Check.Equal("720p", med.ActivePreset?.Id, "当前预设 720p");
+            Check.Equal(1280, med.ProxyWidth, "720p 宽");
+            Check.Equal(720, med.ProxyHeight, "720p 高");
+            Check.True(med.PreviewQuality is null, "迁移后旧画质字段清空");
+            var dir = TempDir();
             try
             {
-                var custom = new Preferences { ProxyWidth = 1280, ProxyHeight = 720, ProxyFps = 60 };
-                custom.Save(path);
+                var path = Path.Combine(dir, "preferences.json");
+                med.Save(path);
                 var loaded = Preferences.Load(path, out _, out _);
-                Check.Equal(1280, loaded.ProxyWidth, "代理宽往返");
-                Check.Equal(720, loaded.ProxyHeight, "代理高往返");
-                Check.Equal(60, loaded.ProxyFps, "代理帧率往返");
-                Check.Equal(4, loaded.ProxyPresets.Count, "三档内置 + 自定义 = 4 个预设");
-                Check.Equal("custom", loaded.ProxyPresetId, "旧版数值落到自定义预设");
+                Check.Equal("720p", loaded.PreviewSource, "迁移结果保存后再读不回到原画");
             }
-            finally { Cleanup(Path.GetDirectoryName(path)!); }
+            finally { Cleanup(dir); }
+
+            var high = new Preferences { PreviewQuality = "high" }; high.Normalize();
+            Check.Equal("1080p", high.PreviewSource, "旧「高」迁移到 1080p");
+            var low = new Preferences { PreviewQuality = "low" }; low.Normalize();
+            Check.Equal("540p", low.PreviewSource, "旧「低」迁移到 540p");
+            var auto = new Preferences { PreviewQuality = "auto" }; auto.Normalize();
+            Check.Equal(Preferences.SourceOriginal, auto.PreviewSource, "旧「自动」迁移为原画");
+
+            var byPreset = new Preferences { ProxyPresetId = "720p" }; byPreset.Normalize();
+            Check.Equal("720p", byPreset.PreviewSource, "更早只有预设 Id 的旧文件沿用所选预设");
+
+            var bad = new Preferences { PreviewSource = "missing" }; bad.Normalize();
+            Check.Equal(Preferences.SourceOriginal, bad.PreviewSource, "失效来源回退原画");
+
+            var flat = new Preferences { ProxyWidth = 1280, ProxyHeight = 720, ProxyFps = 60, ProxyPresetId = "" };
+            flat.Normalize();
+            Check.Equal(4, flat.ProxyPresets.Count, "三档内置 + 手填自定义 = 4 个预设");
+            Check.True(flat.ProxyPresets.Any(p => p.Id == "custom" && p.Width == 1280 && p.Height == 720 && p.Fps == 60), "旧版手填数值保留为自定义预设");
+            var curated = new Preferences { ProxyWidth = 1280, ProxyHeight = 720, ProxyFps = 30 };
+            curated.Normalize();
+            Check.Equal(3, curated.ProxyPresets.Count, "与内置档重复的旧值不再另建自定义");
         });
 
-        TestRunner.Add("prefs: 预览代理预设可切换、可修改、可新增", () =>
+        TestRunner.Add("prefs: 预览代理预设列表、排序与保存往返", () =>
         {
             var p = new Preferences();
             p.Normalize();
-            Check.Equal(3, p.ProxyPresets.Count, "默认三档预设");
-            Check.Equal("1080p", p.ProxyPresetId, "默认 1080p");
-            Check.Equal(1920, p.ProxyWidth, "默认宽");
-
-            p.ProxyPresetId = "720p";
-            p.Normalize();
-            Check.Equal(1280, p.ProxyWidth, "切到 720p 宽");
-            Check.Equal(720, p.ProxyHeight, "切到 720p 高");
-            Check.Equal(30, p.ProxyFps, "720p 帧率");
-
-            p.ProxyPresetId = "1080p";
-            p.Normalize();
-            var one = p.ProxyPresets.First(x => x.Id == "1080p");
-            one.Fps = 60;
-            p.Normalize();
-            Check.Equal(60, p.ProxyFps, "修改当前预设帧率立即生效");
-
             p.ProxyPresets.Add(new ProxyPreset { Id = "4k", Name = "4K", Width = 3840, Height = 2160, Fps = 30 });
-            p.ProxyPresetId = "4k";
+            p.PreviewSource = "4k";
             p.Normalize();
-            Check.Equal(3840, p.ProxyWidth, "新增并在当前生效");
-            Check.Equal(2160, p.ProxyHeight, "新增高");
-            Check.Equal(30, p.ProxyFps, "新增帧率");
+            Check.Equal("4k", p.PreviewSource, "选中新预设保持");
+            Check.Equal(3840, p.ActivePreset?.Width, "ActivePreset 跟随来源");
+            Check.Equal(3840, p.ProxyWidth, "兼容宽取所选预设");
+            Check.Equal(2160, p.ProxyHeight, "兼容高取所选预设");
 
-            p.ProxyPresetId = "missing";
-            p.Normalize();
-            Check.Equal("4k", p.ProxyPresetId, "找不到时落到首档");
+            Check.True(Preferences.MovePreset(p.ProxyPresets, 3, 1), "4k 前移到第二");
+            Check.Equal("1080p,4k,720p,540p", string.Join(",", p.ProxyPresets.Select(x => x.Id)), "排序结果");
+            Check.Equal("4k", p.PreviewSource, "排序不改选中");
+            Check.False(Preferences.MovePreset(p.ProxyPresets, 1, 1), "原位返回 false");
+            Check.False(Preferences.MovePreset(p.ProxyPresets, -1, 0), "from 越界返回 false");
+            Check.False(Preferences.MovePreset(p.ProxyPresets, 9, 0), "from 越界返回 false（2）");
+            Check.True(Preferences.MovePreset(p.ProxyPresets, 0, 99), "to 越界夹到末尾");
+            Check.Equal("4k,720p,540p,1080p", string.Join(",", p.ProxyPresets.Select(x => x.Id)), "夹取后排序");
+
+            var dir = TempDir();
+            try
+            {
+                var path = Path.Combine(dir, "preferences.json");
+                p.Save(path);
+                var loaded = Preferences.Load(path, out _, out _);
+                Check.Equal("4k,720p,540p,1080p", string.Join(",", loaded.ProxyPresets.Select(x => x.Id)), "顺序往返");
+                Check.Equal("4k", loaded.PreviewSource, "来源往返");
+            }
+            finally { Cleanup(dir); }
+
+            var many = new Preferences { ProxyPresets = new List<ProxyPreset>() };
+            for (var i = 0; i < 20; i++) many.ProxyPresets.Add(new ProxyPreset { Id = $"p{i}", Name = "", Width = 1280, Height = 720, Fps = 30 });
+            many.Normalize();
+            Check.Equal(12, many.ProxyPresets.Count, "最多 12 个预设");
+            many.ProxyPresets = new List<ProxyPreset>
+            {
+                new() { Id = "a", Name = "A", Width = 1281, Height = 721, Fps = 60 },
+                new() { Id = "A", Name = "dup", Width = 640, Height = 360, Fps = 30 },
+                new() { Id = "", Name = "", Width = 10, Height = 99999, Fps = 0 }
+            };
+            many.Normalize();
+            Check.Equal(2, many.ProxyPresets.Count, "重复 Id 去掉");
+            Check.Equal(1280, many.ProxyPresets[0].Width, "奇数宽取偶");
+            Check.Equal(720, many.ProxyPresets[0].Height, "奇数高取偶");
+            Check.Equal(1920, many.ProxyPresets[1].Width, "过小尺寸回默认");
+            Check.Equal(1080, many.ProxyPresets[1].Height, "过大尺寸回默认");
+            Check.Equal(30, many.ProxyPresets[1].Fps, "非法帧率回默认 30");
+            Check.Equal("1080p", many.ProxyPresets[1].Name, "空名用高度命名");
+            Check.True(many.ProxyPresets[1].Id.Length > 0, "空 Id 自动补");
         });
 
         // ---------- 语言包 ----------

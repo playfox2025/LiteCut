@@ -193,6 +193,7 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
                 <TextBlock Margin="8,6,8,4" FontWeight="SemiBold"
                            Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[panel.preview]}" />
@@ -205,7 +206,18 @@
                                    HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" />
                     </Grid>
                 </Border>
-                <Grid Grid.Row="2" Margin="8,6,8,6">
+                <!-- Alpha_v0.9.2：后台代理生成的状态条（生成中/播放中已暂停/已就绪/失败回退原画），可取消 -->
+                <Border x:Name="ProxyStatusPanel" Grid.Row="2" Margin="8,2,8,0" Padding="6,3"
+                        CornerRadius="3" BorderThickness="1" Visibility="Collapsed"
+                        Background="{DynamicResource Skin.PanelBg}" BorderBrush="{DynamicResource Skin.PanelBorder}">
+                    <DockPanel LastChildFill="True">
+                        <Button x:Name="ProxyCancelButton" DockPanel.Dock="Right" Padding="8,1" Margin="8,0,0,0"
+                                Click="ProxyCancelButton_Click" />
+                        <TextBlock x:Name="ProxyStatusText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                   Foreground="{DynamicResource Skin.TextSecondary}" />
+                    </DockPanel>
+                </Border>
+                <Grid Grid.Row="3" Margin="8,6,8,6">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -236,10 +248,10 @@
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock x:Name="PreviewStatus" Foreground="{DynamicResource Skin.TextSecondary}"
                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="180" />
-                        <!-- 预览画质：自动/高/中/低，放在预览右下角（v0.2 UI-4） -->
-                        <ComboBox x:Name="QualityCombo" Width="92" Margin="8,0,0,0"
-                                  ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[preview.quality]}"
-                                  SelectionChanged="QualityCombo_SelectionChanged" />
+                        <!-- 预览来源：原画 | 按设置页顺序排列的代理预设，放在预览右下角（Alpha_v0.9.2 取代原画质档） -->
+                        <ComboBox x:Name="SourceCombo" Width="110" Margin="8,0,0,0"
+                                  ToolTip="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[preview.source.tip]}"
+                                  SelectionChanged="SourceCombo_SelectionChanged" />
                     </StackPanel>
                 </Grid>
             </Grid>

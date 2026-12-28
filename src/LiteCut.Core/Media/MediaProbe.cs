@@ -25,6 +25,7 @@ public sealed class MediaInfo
     public bool HasVideo { get; init; }
     public bool HasAudio { get; init; }
     public string? VideoCodec { get; init; }
+    public string? VideoPixFmt { get; init; }
     public string? AudioCodec { get; init; }
     public string? Error { get; init; }
     public bool Ok => Error is null && Kind != MediaKind.Unknown;
@@ -79,6 +80,8 @@ public sealed class MediaProbe
     private static readonly Regex FpsRx = new(@"([\d.]+)\s*fps", RegexOptions.Compiled);
     private static readonly Regex AudioRx = new(@"Stream #\d+:\d+.*?Audio:\s*([a-zA-Z0-9_\-]+)", RegexOptions.Compiled);
     private static readonly Regex RotateRx = new(@"rotation of\s*(-?[\d.]+)\s*degrees", RegexOptions.Compiled);
+    // h264 的流行通常带两组括号（profile + fourcc），所以括号组要允许重复任意次，否则抓不到像素格式。
+    private static readonly Regex PixFmtRx = new(@"Video:\s*[a-zA-Z0-9_\-]+(?:\s*\([^)]*\))*,\s*([a-zA-Z0-9_]+)", RegexOptions.Compiled);
 
     private readonly string _ffmpegPath;
 
@@ -117,7 +120,7 @@ public sealed class MediaProbe
             durationUs = (long)Math.Round(((h * 3600 + m * 60) * 1_000_000) + sec * 1_000_000);
         }
 
-        string? videoCodec = null, audioCodec = null;
+        string? videoCodec = null, videoPixFmt = null, audioCodec = null;
         int width = 0, height = 0;
         double fps = 0;
         var vm = VideoRx.Match(text);
@@ -133,6 +136,8 @@ public sealed class MediaProbe
             }
             var fm = FpsRx.Match(line);
             if (fm.Success) fps = double.Parse(fm.Groups[1].Value, CultureInfo.InvariantCulture);
+            var pm = PixFmtRx.Match(line);
+            if (pm.Success) videoPixFmt = pm.Groups[1].Value;
         }
         var am = AudioRx.Match(text);
         if (am.Success) audioCodec = am.Groups[1].Value;
@@ -155,6 +160,7 @@ public sealed class MediaProbe
             HasVideo = videoCodec is not null,
             HasAudio = audioCodec is not null,
             VideoCodec = videoCodec,
+            VideoPixFmt = videoPixFmt,
             AudioCodec = audioCodec
         };
     }

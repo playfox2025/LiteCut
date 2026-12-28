@@ -231,3 +231,20 @@ dotnet run --project tests\LiteCut.Tests -c Release   # 全量测试
 - 实测（15:07 按新命名重打包时用户已关闭 LiteCut）：冷启动墙钟 1321 / 1116 / 1074 ms（max 1321）；空闲 WorkingSet 163.4 MB / Private 127.8 MB。
 - 命名：原拟 v0.9.2；用户定为小修复不升版本号、原版本号加 `-MMDDHHMM` 尾缀 → 重命名为 v0.9.1-12201505（12-20 15:05）并重打包，v0.9.2 tag/release 已撤回。
 - 未做：桌面安装版 GUI 复测（等用户装 v0.9.1-12201505）；#1/#2（I-120）未动。
+
+## Alpha_v0.9.2（2026-12-28，测试版）— 预览代理体验改造（I-120 / GitHub #2）
+
+- 用户要求（12-20 15:12）：预览代理设置像皮肤/语言一样、新建预设后立刻刷新、预览框下快捷选择同步更新、设置里可用鼠标直接拖动排序、「自动」改「原画」，并按自己想法改善代理使用体验；12-28 要求开始迭代 `Alpha_v0.9.2`，把 issue 和要改的处理完并打包验收。
+- 改动概览：
+  - **一个概念**：预览来源 = 原画（默认）｜某个代理预设；删除快捷栏的「预览画质（自动/高/中/低）」与设置里的旧表单。`Preferences` 用 `PreviewSource`（默认 `original`）取代 `PreviewQuality`，旧值一次性迁移（auto→原画，high/medium/low→1080p/720p/540p）。
+  - **新 `src\LiteCut.Core\Media\PreviewSourceResolver.cs`**：`ProxyPolicy.NeedsProxy(asset,preset)` 决定是否值得转代理（非 h264、非 8-bit 白名单像素格式、帧率高于预设、宽或高大于预设 → 转；否则直放原画跳过转码）；`PreviewSourceResolver.Resolve(asset,prefs,proxiesDir)` 返回实际来源（原画/代理文件）、画布尺寸（代理规格按源比例偶数适配）、是否需要重建。
+  - **`ProxyService`**：代理文件名带规格 `{assetId}-{w}x{h}@{fps}.mp4`（`ProxyFileName/ProxyPathFor/SpecKey`），改规格旧文件不会被误用；`TranscodeAsync` 增加低优先级与暂停挂起（`NtSuspendProcess/NtResumeProcess`）支持；新增 `GetDirectoryUsage/IsReferencedByPreset/CleanupUnused` 用于「清理未使用代理」。
+  - **设置页 `SettingsWindow`**：预览代理块改为 ListBox（照语言/皮肤）：原画固定第一、点选即生效、新建/复制/改名/改规格/删除即时保存并广播 `App.PreviewSettingsChanged`；鼠标拖动改顺序（`Alt+↑/↓` 兜底）；尺寸/帧率校验、重名、12 个上限、至少留 1 个；「打开代理文件夹」「清理未使用代理」显示占用。`ProxyDialog` 模态进度框不再被引用（文件保留）。
+  - **主窗 `MainWindow`**：`SourceCombo`（预览框下快捷选择）改由同一 `App.Prefs.ProxyPresets` 生成：原画 + 预设名列表；设置变更经 `App.PreviewSettingsChanged` → 即时重建下拉、同步队列、刷新预览；播放/暂停取帧与泵都按解析后的来源与画布尺寸。停播抽帧尺寸与泵画布上限一致（按面板大小取偶，原画上限 1920×1080）。`VideoPumpPolicy.BuildArgs` 去掉 `pad=`，改为直接 `scale={w}:{h}:force_original_aspect_ratio=decrease`（I-121 的等比画布修法保留）。
+  - **后台按需生成**：新增 `src\LiteCut.App\Media\ProxyQueue.cs`（单并发工作线程 + 暂停/取消）；导入后不再同步转码、不锁主窗；只有当前来源为代理且素材 `NeedsBuild` 时才入队，按时间线剪辑离播放头由近到远排序；播放时挂起转码、停止后继续；状态栏提示进度/暂停/取消/失败/跳过/完成；生成成功写回 `Asset.Proxies[presetId]`、标脏、仍用该预设则立刻换源刷新；失败回退原画并提示；切回原画取消未完成任务。
+  - **`MediaProbe`**：像素格式正则修复（`h264 (Constrained Baseline) (avc1 …)` 两组括号也能解析出 `yuv420p`）；`MediaTests` 增加 h264/yuv420p 断言。
+  - **三语言**：zh-CN / zh-TC / en-US 同步更新（各 387 键，删旧 `preview.quality.*`）。
+  - **版本**：`Alpha_v0.9.2`（测试版，按 `Alpha_` + 对应正式版规则）：AppInfo.Version、csproj（Version `0.9.2-alpha`、AssemblyVersion/FileVersion `0.9.2.0`、InformationalVersion `Alpha_v0.9.2`）、make-package/make-installer/installer.nsi 默认值同步；`installer.nsi` 保持 UTF-8 BOM。
+- 验证：构建 **0 警告 0 错误**；全量测试 **118/118**（4.1 s），新增 `PreviewSourceTests` 4 例（NeedsProxy 规则、解析器、规格文件名+清理、真实 ffmpeg 端到端 2580×1080→代理 1280×536 h264 yuv420p，722 ms）。打包：绿色包 `dist\LiteCut-Alpha_v0.9.2-win-x64-green.zip` 99,445,474 B / 94.8 MB（SHA256 `ae1d28207d0aa04e8d1feccca767daffa503bf4b7b939163a45123d1f8736a05`）；安装程序 `dist\LiteCut-Alpha_v0.9.2-win-x64-setup.exe` 69,716,168 B / 66.5 MB（SHA256 `67831a9eff975cd531ffd2bd9ad9e2bcf0de6e3c026e1a4ec0e15790c5b9e2fe`）；`dist\SHA256SUMS.txt` 同步。冷启动墙钟 1154 / 953 / 939 ms（max 1154）；空闲 WorkingSet 177.3 MB / Private 133.6 MB。开发版 Release 冒烟启动正常（`startup ms 1873`、`selfcheck ok=true`）。
+- 未做/未验证：桌面 GUI 手测未做（本会话 Computer Use 取用该应用超时未授权 APP_ACCESS_TIMED_OUT：设置页拖动排序、快捷栏同步、点播切源、队列状态提示待用户装 `Alpha_v0.9.2` 验收）；安装/卸载未跑；#2 其余两项（4K 原画首播顿挫、音频主时钟/PTS 调度）与设计稿里标可取舍的卡顿提示条/来源角标不在本轮。
+- 发布渠道：测试版，GitHub Release 标 `prerelease:true`，按留存规矩只保留最新 3 个测试版。

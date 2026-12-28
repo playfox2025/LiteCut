@@ -300,6 +300,28 @@ public partial class App : Application
         return true;
     }
 
+    public static event EventHandler? PreviewSettingsChanged;
+
+    /// <summary>
+    /// 预览代理设置（来源 / 预设增删改序）变更后的统一出口：落盘（失败只记日志）+ 广播。
+    /// 主窗快捷选择器与设置页列表都订阅 PreviewSettingsChanged，保证两处即时一致（Alpha_v0.9.2）。
+    /// </summary>
+    public static bool SavePreviewSettings()
+    {
+        var ok = true;
+        try
+        {
+            Prefs.Save(Paths.PreferencesFile);
+        }
+        catch (Exception ex)
+        {
+            ok = false;
+            Log.Warn("prefs-save-failed", ("exception", ex));
+        }
+        PreviewSettingsChanged?.Invoke(null, EventArgs.Empty);
+        return ok;
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         try

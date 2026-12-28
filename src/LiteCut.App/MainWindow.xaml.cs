@@ -10,11 +10,13 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using LiteCut.App.Controls;
 using LiteCut.App.I18n;
+using LiteCut.App.Media;
 using LiteCut.App.Preview;
 using LiteCut.App.ViewModels;
 using LiteCut.Media;
 using LiteCut.Playback;
 using LiteCut.Core;
+using LiteCut.Core.Config;
 using LiteCut.Core.Diagnostics;
 using LiteCut.Core.Editing;
 using LiteCut.Core.Time;
@@ -58,6 +60,7 @@ public partial class MainWindow : Window
     private int _videoPumpHeight;
     private long _videoPumpSourceUs;
     private long _videoPumpPositionUs;
+    private string? _videoPumpPath;
     private int _previewGeneration;
     private readonly HashSet<string> _previewLoadedMedia = new();
     private bool _syncingPlayhead;
@@ -69,18 +72,12 @@ public partial class MainWindow : Window
     private bool _volumeDragging;
     private string? _volumeUndoBase;
     private bool _syncingProps;
-    private PreviewQuality _quality = PreviewQuality.Auto;
-    private bool _syncingQuality;
+    private bool _syncingSource;
+    private ProxyGenerationQueue? _proxyQueue;
+    private string _proxiesDir = "";
+    private string? _proxyNotice;
     private Point _binDragStart;
     private AssetRow? _binDragRow;
-
-    private enum PreviewQuality
-    {
-        Auto,
-        High,
-        Medium,
-        Low
-    }
 
     private static LocalizationSource Loc => LocalizationSource.Current;
     public MainWindow()
@@ -90,13 +87,20 @@ public partial class MainWindow : Window
         _ffmpegPath = ToolLocator.FindExecutable("ffmpeg", new[] { Path.Combine(App.Paths.BaseDir, "tools", "ffmpeg") })
                       ?? Path.Combine(App.Paths.BaseDir, "tools", "ffmpeg", "bin", "ffmpeg.exe");
         _frames = new FrameService(_ffmpegPath, Path.Combine(App.Paths.UserDir, "cache", "frames"));
+        _proxiesDir = ProxyService.ProxiesDir(App.Paths.UserDir);
+        if (_ffmpegPath.Length > 0)
+        {
+            _proxyQueue = new ProxyGenerationQueue(_ffmpegPath, _proxiesDir);
+            _proxyQueue.Changed += OnProxyQueueChanged;
+            _proxyQueue.Finished += OnProxyJobFinished;
+        }
         _playback.PositionChanged += OnPlaybackPosition;
         _playback.StateChanged += OnPlaybackState;
         VolumeSlider.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler(VolumeSlider_DragStarted));
         VolumeSlider.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler(VolumeSlider_DragCompleted));
         VolumeSlider.PreviewMouseWheel += VolumeSlider_PreviewMouseWheel;
-        // 预览画质下拉：整个框（文字区/空白区/箭头区）都能点开。
-        QualityCombo.PreviewMouseLeftButtonDown += QualityCombo_PreviewMouseLeftButtonDown;
+        // 预览来源下拉：整个框（文字区/空白区/箭头区）都能点开。
+        SourceCombo.PreviewMouseLeftButtonDown += SourceCombo_PreviewMouseLeftButtonDown;
         AssetList.PreviewMouseLeftButtonDown += AssetList_PreviewMouseLeftButtonDown;
         AssetList.PreviewMouseMove += AssetList_PreviewMouseMove;
         AssetList.PreviewMouseLeftButtonUp += (_, _) => _binDragRow = null;
@@ -113,12 +117,12 @@ public partial class MainWindow : Window
         };
         Timeline.ScrollMetricsChanged += (_, _) => UpdateScrollBar();
         Timeline.VerticalMetricsChanged += (_, _) => UpdateVerticalScrollBar();
-        BuildQualityCombo();
-        UpdateQualityCombo();
+        UpdateSourceCombo();
         BuildTextAlignCombo();
         _project = NewDocument();
         BindSession();
         App.Languages.Changed += (_, _) => OnLanguageChanged();
+        App.PreviewSettingsChanged += OnPreviewSettingsChanged;
         App.SkinApplied += (_, id) =>
         {
             StatusText.Text = string.Format(Loc["status.skinApplied"], App.Skins.Current.DisplayName(App.Languages.Current.Locale));
@@ -180,7 +184,8 @@ public partial class MainWindow : Window
         BinEmpty.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateSelfCheckText();
         if (string.IsNullOrWhiteSpace(StatusText.Text)) StatusText.Text = Loc["status.ready"];
-        UpdateQualityCombo();
+        UpdateSourceCombo();
+        UpdateProxyStatus();
         UpdateTimelineUi();
     }
 
@@ -333,7 +338,7 @@ public partial class MainWindow : Window
             }
             MarkDirty();
             _ = EnsureWaveformsAsync();
-            _ = GenerateProxiesAsync(imported);
+            SyncProxyQueue();
         }
         UpdateBin();
         if (added > 0)
@@ -348,56 +353,147 @@ public partial class MainWindow : Window
         return imported;
     }
 
-    private bool _proxyBatchActive;
+    // ---------------- 预览代理后台队列（Alpha_v0.9.2，与 issue #2 一起） ----------------
 
-    private async Task GenerateProxiesAsync(IReadOnlyList<Asset> assets)
+    /// <summary>
+    /// 按当前 PreviewSource 与工程素材同步后台队列：
+    /// 原画 → 取消未完成任务、不转码；某预设 → 为缺该规格代理的视频入队（时间线正在用/离播放头近的优先，其余素材箱按顺序）。
+    /// </summary>
+    private void SyncProxyQueue()
     {
-        if (_ffmpegPath.Length == 0 || _proxyBatchActive) return;
-        _proxyBatchActive = true;
-        try
+        if (_proxyQueue is null || _session is null) return;
+        var preset = App.Prefs.ActivePreset;
+        if (preset is null)
         {
-            foreach (var asset in assets)
-            {
-                if (asset.Kind != AssetKind.Video || !asset.HasVideo || asset.Status != AssetStatus.Online) continue;
-                if (asset.DurationUs <= 0) continue;
-                var proxyPath = !string.IsNullOrEmpty(asset.ProxyPath)
-                    ? asset.ProxyPath
-                    : Path.Combine(App.Paths.UserDir, "proxies", asset.Id + ".mp4");
-                if (File.Exists(proxyPath)) { asset.ProxyPath = proxyPath; continue; }
+            var had = _proxyQueue.Snapshot;
+            if (had.Active) _proxyQueue.CancelAll();
+            UpdateProxyStatus();
+            return;
+        }
 
-                var proxyW = ProxyService.NormalizeDimension(App.Prefs.ProxyWidth, ProxyService.DefaultWidth, ProxyService.MinWidth, ProxyService.MaxWidth);
-                var proxyH = ProxyService.NormalizeDimension(App.Prefs.ProxyHeight, ProxyService.DefaultHeight, ProxyService.MinHeight, ProxyService.MaxHeight);
-                var proxyFps = ProxyService.NormalizeFps(App.Prefs.ProxyFps);
-                var dlg = new ProxyDialog(string.Format(Loc["proxy.title"], proxyW, proxyH, proxyFps), Loc["proxy.cancel"], asset.Name) { Owner = this };
-                var cts = new CancellationTokenSource();
-                dlg.CancelRequested += (_, _) => cts.Cancel();
-                dlg.Show();
-                IsEnabled = false;
-                var ok = false;
-                try
-                {
-                    App.Log.Info("proxy-start", ("asset", asset.Id), ("width", proxyW), ("height", proxyH), ("fps", proxyFps));
-                    var progress = new Progress<double>(p => dlg.UpdateProgress(asset.Name, p));
-                    ok = await ProxyService.TranscodeAsync(_ffmpegPath, asset.Path, proxyPath, asset.DurationUs, progress, cts.Token, proxyW, proxyH, proxyFps);
-                }
-                catch (Exception ex) { App.Log.Warn("proxy-failed", ("path", asset.Path), ("exception", ex)); }
-                finally { IsEnabled = true; dlg.Close(); }
-                if (ok)
-                {
-                    asset.ProxyPath = proxyPath;
-                    MarkDirty();
-                    App.Log.Info("proxy-done", ("asset", asset.Id), ("bytes", new FileInfo(proxyPath).Length));
-                    RequestPreview(Timeline.PlayheadUs);
-                }
-                else
-                {
-                    App.Log.Warn("proxy-skip", ("asset", asset.Id));
-                    StatusText.Text = Loc["proxy.skipped"];
-                    break;
-                }
+        var snap = _proxyQueue.Snapshot;
+        if (snap.Active && !string.Equals(snap.PresetId, preset.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            // 换了预设：旧规格的任务不再需要
+            _proxyQueue.CancelAll();
+        }
+
+        var playhead = _playback.IsActive ? _playback.PositionUs : Timeline.PlayheadUs;
+        var timelineDistance = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var track in _session.Document.Tracks)
+        {
+            foreach (var clip in track.Clips)
+            {
+                if (clip.Kind == ClipKind.Text) continue;
+                var dist = playhead < clip.StartUs ? clip.StartUs - playhead : playhead >= clip.End ? playhead - clip.End : 0;
+                if (!timelineDistance.TryGetValue(clip.AssetId, out var cur) || dist < cur) timelineDistance[clip.AssetId] = dist;
             }
         }
-        finally { _proxyBatchActive = false; }
+
+        var jobs = new List<ProxyJob>();
+        foreach (var asset in _session.Document.Assets)
+        {
+            if (asset.Kind != AssetKind.Video || !asset.HasVideo || asset.Status != AssetStatus.Online) continue;
+            if (asset.DurationUs <= 0) continue;
+            PreviewResolution resolution;
+            try { resolution = PreviewSourceResolver.Resolve(asset, App.Prefs, _proxiesDir); }
+            catch { continue; }
+            if (!resolution.NeedsBuild) continue;
+            jobs.Add(new ProxyJob
+            {
+                AssetId = asset.Id,
+                PresetId = preset.Id,
+                PresetName = preset.Name,
+                InputPath = asset.Path,
+                OutputPath = Path.Combine(_proxiesDir, ProxyService.ProxyFileName(asset.Id, preset)),
+                Width = preset.Width,
+                Height = preset.Height,
+                Fps = preset.Fps,
+                DurationUs = asset.DurationUs
+            });
+        }
+        var ordered = jobs
+            .OrderBy(j => timelineDistance.ContainsKey(j.AssetId) ? 0 : 1)
+            .ThenBy(j => timelineDistance.TryGetValue(j.AssetId, out var d) ? d : long.MaxValue)
+            .ToList();
+        if (ordered.Count > 0)
+        {
+            App.Log.Info("proxy-enqueue", ("preset", preset.Id), ("count", ordered.Count));
+            _proxyQueue.Enqueue(ordered);
+        }
+        UpdateProxyStatus();
+    }
+
+    private void OnProxyQueueChanged() => UpdateProxyStatus();
+
+    private void OnProxyJobFinished(ProxyJobResult result)
+    {
+        var job = result.Job;
+        if (result.Outcome == ProxyJobOutcome.Done)
+        {
+            var asset = _session?.Document.Assets.FirstOrDefault(a => a.Id == job.AssetId);
+            if (asset is not null)
+            {
+                asset.Proxies ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                asset.Proxies[job.PresetId] = job.OutputPath;
+                MarkDirty();
+            }
+            var bytes = 0L;
+            try { bytes = new FileInfo(job.OutputPath).Length; } catch { }
+            App.Log.Info("proxy-done", ("asset", job.AssetId), ("preset", job.PresetId), ("bytes", bytes));
+            _proxyNotice = string.Format(Loc["preview.proxy.ready"], job.PresetName);
+            if (string.Equals(App.Prefs.ActivePreset?.Id, job.PresetId, StringComparison.OrdinalIgnoreCase))
+                RefreshPreviewForSourceChange();
+        }
+        else if (result.Outcome == ProxyJobOutcome.Failed)
+        {
+            App.Log.Warn("proxy-failed", ("asset", job.AssetId), ("preset", job.PresetId), ("path", job.InputPath));
+            _proxyNotice = string.Format(Loc["preview.proxy.failed"], job.PresetName);
+        }
+        UpdateProxyStatus();
+    }
+
+    private void UpdateProxyQueuePause()
+    {
+        if (_proxyQueue is null) return;
+        var want = _playback.IsActive;
+        if (_proxyQueue.Paused != want) _proxyQueue.Paused = want;
+    }
+
+    private void UpdateProxyStatus()
+    {
+        if (ProxyStatusPanel is null) return;
+        var snap = _proxyQueue?.Snapshot;
+        if (snap is { Active: true })
+        {
+            var pct = (int)Math.Round(Math.Clamp(snap.Progress, 0, 1) * 100);
+            var text = string.Format(Loc["preview.proxy.generating"], snap.PresetName ?? "", snap.Index, Math.Max(1, snap.Total), pct);
+            if (snap.Paused) text += " · " + Loc["preview.proxy.paused"];
+            ProxyStatusText.Text = text;
+            ProxyStatusText.ToolTip = Loc["preview.proxy.tooltip"];
+            ProxyStatusPanel.Visibility = Visibility.Visible;
+            ProxyCancelButton.Visibility = Visibility.Visible;
+            ProxyCancelButton.Content = Loc["preview.proxy.cancel"];
+            ProxyCancelButton.ToolTip = Loc["preview.proxy.cancelTip"];
+        }
+        else if (!string.IsNullOrEmpty(_proxyNotice))
+        {
+            ProxyStatusText.Text = _proxyNotice;
+            ProxyStatusText.ToolTip = null;
+            ProxyStatusPanel.Visibility = Visibility.Visible;
+            ProxyCancelButton.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            ProxyStatusPanel.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void ProxyCancelButton_Click(object sender, RoutedEventArgs e)
+    {
+        _proxyQueue?.CancelAll();
+        _proxyNotice = Loc["preview.proxy.canceled"];
+        UpdateProxyStatus();
     }
 
     private void BinRemove_Click(object sender, RoutedEventArgs e)
@@ -501,6 +597,9 @@ public partial class MainWindow : Window
         UpdateProperties();
         RequestPreview(Timeline.PlayheadUs);
         _ = EnsureWaveformsAsync();
+        // 换工程/首次打开：丢掉旧工程排队的转码任务，按新工程的素材重新排队（默认原画不起任务）。
+        _proxyQueue?.ClearPending();
+        SyncProxyQueue();
     }
 
     private void OnSessionChanged(object? sender, EventArgs e)
@@ -1017,69 +1116,85 @@ public partial class MainWindow : Window
         DragDrop.DoDragDrop(AssetList, data, DragDropEffects.Copy);
     }
 
-    // ---------------- 预览画质（v0.2 UI-4） ----------------
+    // ---------------- 预览来源：原画 / 代理预设（Alpha_v0.9.2，与 issue #2 一起） ----------------
 
-    private void BuildQualityCombo()
+    /// <summary>按偏好里的预设顺序重建下拉：第一项恒为「原画」，其后是设置页排好序的代理预设。</summary>
+    private void UpdateSourceCombo()
     {
-        _syncingQuality = true;
+        if (SourceCombo is null) return;
+        _syncingSource = true;
         try
         {
-            QualityCombo.Items.Clear();
-            AddQualityItem("preview.quality.auto", PreviewQuality.Auto);
-            AddQualityItem("preview.quality.high", PreviewQuality.High);
-            AddQualityItem("preview.quality.medium", PreviewQuality.Medium);
-            AddQualityItem("preview.quality.low", PreviewQuality.Low);
-            QualityCombo.SelectedIndex = (int)_quality;
+            SourceCombo.Items.Clear();
+            AddSourceItem(Preferences.SourceOriginal, Loc["preview.source.original"]);
+            foreach (var preset in App.Prefs.ProxyPresets) AddSourceItem(preset.Id, preset.Name);
+            var active = App.Prefs.ActivePreset;
+            SourceCombo.SelectedIndex = active is null ? 0 : Math.Max(0, FindSourceIndex(active.Id));
         }
         finally
         {
-            _syncingQuality = false;
+            _syncingSource = false;
         }
     }
 
-    private void AddQualityItem(string key, PreviewQuality quality)
+    private void AddSourceItem(string id, string label)
     {
-        QualityCombo.Items.Add(new ComboBoxItem { Content = Loc[key], Tag = quality });
+        SourceCombo.Items.Add(new ComboBoxItem { Content = label, Tag = id });
     }
 
-    private void UpdateQualityCombo()
+    private int FindSourceIndex(string? id)
     {
-        _quality = ParseQuality(App.Prefs.PreviewQuality);
-        BuildQualityCombo();
+        if (id is null) return -1;
+        for (var i = 0; i < SourceCombo.Items.Count; i++)
+            if (SourceCombo.Items[i] is ComboBoxItem { Tag: string tag } && string.Equals(tag, id, StringComparison.OrdinalIgnoreCase)) return i;
+        return -1;
     }
 
-    private static PreviewQuality ParseQuality(string? value) => value switch
+    private void SourceCombo_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        "high" => PreviewQuality.High,
-        "medium" => PreviewQuality.Medium,
-        "low" => PreviewQuality.Low,
-        _ => PreviewQuality.Auto
-    };
-
-    private static string QualityKey(PreviewQuality quality) => quality switch
-    {
-        PreviewQuality.High => "high",
-        PreviewQuality.Medium => "medium",
-        PreviewQuality.Low => "low",
-        _ => "auto"
-    };
-
-    private void QualityCombo_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        if (QualityCombo.IsDropDownOpen) return;
-        QualityCombo.IsDropDownOpen = true;
-        QualityCombo.Focus();
+        if (SourceCombo.IsDropDownOpen) return;
+        SourceCombo.IsDropDownOpen = true;
+        SourceCombo.Focus();
         e.Handled = true;
     }
 
-    private void QualityCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void SourceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_syncingQuality || QualityCombo.SelectedItem is not ComboBoxItem { Tag: PreviewQuality quality }) return;
-        _quality = quality;
-        App.Prefs.PreviewQuality = QualityKey(quality);
-        try { App.Prefs.Save(App.Paths.PreferencesFile); }
-        catch (Exception ex) { App.Log.Warn("prefs-save-failed", ("exception", ex.Message)); }
-        RequestPreview(_playback.IsActive ? _playback.PositionUs : Timeline.PlayheadUs);
+        if (_syncingSource || SourceCombo.SelectedItem is not ComboBoxItem { Tag: string id }) return;
+        SetPreviewSource(id);
+    }
+
+    /// <summary>与设置页共用同一条保存路径：写偏好 → 触发 PreviewSettingsChanged → 主窗立即刷新。</summary>
+    private void SetPreviewSource(string id)
+    {
+        var cur = App.Prefs.PreviewSource ?? Preferences.SourceOriginal;
+        if (string.Equals(cur, id, StringComparison.OrdinalIgnoreCase)) return;
+        App.Prefs.PreviewSource = id;
+        App.Log.Info("preview-source", ("source", id));
+        App.SavePreviewSettings();
+    }
+
+    private void OnPreviewSettingsChanged(object? sender, EventArgs e)
+    {
+        if (Dispatcher.CheckAccess()) ApplyPreviewSettingsChanged();
+        else Dispatcher.BeginInvoke(new Action(ApplyPreviewSettingsChanged));
+    }
+
+    /// <summary>设置页或快捷栏改了预览设置之后：选择框、队列、当前画面立刻对齐。</summary>
+    private void ApplyPreviewSettingsChanged()
+    {
+        _proxyNotice = null;
+        UpdateSourceCombo();
+        SyncProxyQueue();
+        RefreshPreviewForSourceChange();
+        UpdateProxyStatus();
+    }
+
+    private void RefreshPreviewForSourceChange()
+    {
+        if (_session is null) return;
+        if (_playback.IsActive) EnsurePlaybackVideo();
+        else RequestPreview(Timeline.PlayheadUs);
     }
 
     private void OnPlaybackPosition()
@@ -1103,6 +1218,8 @@ public partial class MainWindow : Window
         UpdatePlaybackUi();
         if (_playback.State == PlaybackState.Playing) EnsurePlaybackVideo();
         else StopPlaybackVideo();
+        UpdateProxyQueuePause();
+        UpdateProxyStatus();
         if (_playback.State == PlaybackState.Ended)
         {
             _syncingPlayhead = true;
@@ -1208,7 +1325,6 @@ public partial class MainWindow : Window
             _previewLoadedMedia.Remove(key);
             PreviewSurface.SetMedia(key, null);
         }
-        var (width, height) = PausedPreviewSize();
         foreach (var layer in layers)
         {
             var clip = layer.Clip;
@@ -1227,7 +1343,9 @@ public partial class MainWindow : Window
             try
             {
                 var sourceUs = SequenceComposition.SourcePosition(layer, us);
-                var file = await _frames.ExtractAsync(ProxyService.PreviewPath(asset), sourceUs, width, height, CancellationToken.None);
+                var resolution = PreviewSourceResolver.Resolve(asset, App.Prefs, _proxiesDir);
+                var (width, height) = PausedPreviewSize(resolution, asset);
+                var file = await _frames.ExtractAsync(resolution.Path, sourceUs, width, height, CancellationToken.None);
                 if (generation != _previewGeneration || file is null) continue;
                 var bmp = LoadBitmap(file);
                 if (bmp is null) continue;
@@ -1241,19 +1359,28 @@ public partial class MainWindow : Window
         }
     }
 
-    private (int Width, int Height) PausedPreviewSize()
+    /// <summary>原画（未生成代理时）最多解码到 1080p 画布：4K 源不直接抽 4K 帧，缓存放得下，观感仍是原画。</summary>
+    private const int OriginalDecodeWidth = 1920;
+    private const int OriginalDecodeHeight = 1080;
+
+    /// <summary>某一层当前来源的帧画布：代理=其规格画布；原画=按素材比例适配到 1080p 上限（只缩不放）。</summary>
+    private (int Width, int Height) PausedPreviewSize(PreviewResolution resolution, Asset asset)
     {
         var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
         var panelW = (PreviewSurface.ActualWidth > 8 ? PreviewSurface.ActualWidth : 1280) * dpi.DpiScaleX;
         var panelH = (PreviewSurface.ActualHeight > 8 ? PreviewSurface.ActualHeight : 720) * dpi.DpiScaleY;
-        var (maxW, maxH) = _quality switch
-        {
-            PreviewQuality.High => (1920, 1080),
-            PreviewQuality.Medium => (1280, 720),
-            PreviewQuality.Low => (854, 480),
-            _ => (1920, 1080)
-        };
-        return ((int)Math.Clamp(panelW, 320, maxW) & ~1, (int)Math.Clamp(panelH, 180, maxH) & ~1);
+        var (maxW, maxH) = SourceCanvasSize(resolution, asset);
+        return (Math.Max(2, (int)Math.Clamp(panelW, 320, Math.Max(320, maxW)) & ~1),
+                Math.Max(2, (int)Math.Clamp(panelH, 180, Math.Max(180, maxH)) & ~1));
+    }
+
+    /// <summary>来源画布尺寸：代理沿用代理文件的宽高；原画按素材比例适配 1080p 上限（与旧「高/自动」同口径）。</summary>
+    private static (int Width, int Height) SourceCanvasSize(PreviewResolution resolution, Asset asset)
+    {
+        if (resolution.IsProxy)
+            return (Math.Max(2, resolution.CanvasWidth & ~1), Math.Max(2, resolution.CanvasHeight & ~1));
+        var (w, h) = VideoPumpPolicy.FitFrameSize(OriginalDecodeWidth, OriginalDecodeHeight, asset.Width ?? 0, asset.Height ?? 0);
+        return (Math.Max(2, w), Math.Max(2, h));
     }
 
     private static BitmapImage? LoadBitmap(string path)
@@ -1304,14 +1431,14 @@ public partial class MainWindow : Window
         {
             var clip = layer.Clip;
             if (clip.Kind == ClipKind.Text) continue;
-            var asset = layer.Asset;
-            if (asset is null || asset.Status != AssetStatus.Online) continue;
-            if (clip.Kind == ClipKind.Image || !asset.HasVideo)
+            var layerAsset = layer.Asset;
+            if (layerAsset is null || layerAsset.Status != AssetStatus.Online) continue;
+            if (clip.Kind == ClipKind.Image || !layerAsset.HasVideo)
             {
                 // 播放期每 33ms 会走到这里：同一张图片已经显示就不要再重读文件（I-71）。
                 if (_previewLoadedMedia.Add(clip.Id))
                 {
-                    var bmp = LoadBitmap(asset.Path);
+                    var bmp = LoadBitmap(layerAsset.Path);
                     if (bmp is not null) PreviewSurface.SetMedia(clip.Id, bmp);
                 }
                 continue;
@@ -1323,31 +1450,23 @@ public partial class MainWindow : Window
             StopPlaybackVideo();
             return;
         }
-        // 画质只是上限：帧画布按素材比例适配（I-121：固定 16:9 画布会把 2580×1080 等宽画幅缩成 74%）。
-        var (maxWidth, maxHeight) = PumpSize();
-        var (width, height) = VideoPumpPolicy.FitFrameSize(maxWidth, maxHeight,
-            video.Asset?.Width ?? 0, video.Asset?.Height ?? 0);
+        // 来源由「预览来源」决定：原画 → 1080p 上限适配画布；代理 → 代理规格画布（I-121：不写死 16:9）。
+        var asset = video.Asset!;
+        var resolution = PreviewSourceResolver.Resolve(asset, App.Prefs, _proxiesDir);
+        var (width, height) = SourceCanvasSize(resolution, asset);
         var sourceUs = SequenceComposition.SourcePosition(video, position);
-        // 同一剪辑、同一尺寸且源时间没跑偏（<300ms）才复用正在跑的泵（I-70：不要按时间重起）。
+        // 同一剪辑、同一尺寸、同一来源文件且源时间没跑偏（<300ms）才复用正在跑的泵（I-70：不要按时间重起）。
         if (_videoPump is not null && _videoPumpClipId == video.Clip.Id &&
-            _videoPumpWidth == width && _videoPumpHeight == height)
+            _videoPumpWidth == width && _videoPumpHeight == height &&
+            string.Equals(_videoPumpPath, resolution.Path, StringComparison.OrdinalIgnoreCase))
         {
             var predicted = _videoPumpSourceUs + (position - _videoPumpPositionUs);
             if (Math.Abs(predicted - sourceUs) < 300_000) return;
         }
-        StartPlaybackVideo(video, sourceUs, position, width, height);
+        StartPlaybackVideo(video, sourceUs, position, width, height, resolution.Path);
     }
 
-    // 与预览画质标签对齐：高=1080p、中=720p、低=480p；这里是上限，实际帧画布由 FitFrameSize 按素材比例适配。
-    private (int Width, int Height) PumpSize() => _quality switch
-    {
-        PreviewQuality.High => (1920, 1080),
-        PreviewQuality.Medium => (1280, 720),
-        PreviewQuality.Low => (854, 480),
-        _ => (1280, 720)
-    };
-
-    private void StartPlaybackVideo(LiteCut.Core.Media.FrameSource source, long sourceUs, long positionUs, int width, int height)
+    private void StartPlaybackVideo(LiteCut.Core.Media.FrameSource source, long sourceUs, long positionUs, int width, int height, string mediaPath)
     {
         var clipId = source.Clip.Id;
         // 换剪辑：旧泵的帧不能再落到新图层上
@@ -1370,9 +1489,10 @@ public partial class MainWindow : Window
             StatusText.Text = error;
         }));
         App.Log.Info("video-pump-start", ("clip", source.Clip.Id), ("sourceUs", sourceUs),
-            ("positionUs", positionUs), ("width", width), ("height", height));
-        pump.Start(_ffmpegPath, ProxyService.PreviewPath(source.Asset!), sourceUs, width, height, 30);
+            ("positionUs", positionUs), ("width", width), ("height", height), ("media", mediaPath));
+        pump.Start(_ffmpegPath, mediaPath, sourceUs, width, height, 30);
         _videoPump = pump;
+        _videoPumpPath = mediaPath;
         _videoPumpClipId = source.Clip.Id;
         _videoPumpWidth = width;
         _videoPumpHeight = height;
@@ -1389,6 +1509,7 @@ public partial class MainWindow : Window
         _videoPumpHeight = 0;
         _videoPumpSourceUs = 0;
         _videoPumpPositionUs = 0;
+        _videoPumpPath = null;
     }
 
     private void ShowBlack(string hint)
@@ -2374,6 +2495,14 @@ public partial class MainWindow : Window
             return;
         }
         StopPlaybackVideo();
+        if (_proxyQueue is not null)
+        {
+            _proxyQueue.Changed -= OnProxyQueueChanged;
+            _proxyQueue.Finished -= OnProxyJobFinished;
+            _proxyQueue.Dispose();
+            _proxyQueue = null;
+        }
+        App.PreviewSettingsChanged -= OnPreviewSettingsChanged;
         _playback.Dispose();
         _frames.Clear();
     }

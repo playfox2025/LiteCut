@@ -83,38 +83,58 @@
                         <TextBlock x:Name="LanguageIssues" Margin="0,8,0,0" Foreground="{DynamicResource Skin.TextSecondary}"
                                    TextWrapping="Wrap" />
                         <Separator Margin="0,16,0,10" Background="{DynamicResource Skin.PanelBorder}" />
-                        <!-- 预览代理（默认 1920×1080 @ 30 fps，可手动改） -->
+                        <!-- 预览代理：列表点选即时生效（默认原画）；新建/复制/改名/改规格/删除；按住拖动排序（Alpha_v0.9.2） -->
                         <TextBlock FontWeight="SemiBold" Margin="0,0,0,6"
                                    Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy]}" />
-                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource Skin.TextSecondary}" Margin="0,0,0,8"
+                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource Skin.TextSecondary}" Margin="0,0,0,6"
                                    Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy.hint]}" />
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                            <TextBlock VerticalAlignment="Center" Margin="0,0,6,0"
-                                       Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy.preset]}" />
-                            <ComboBox x:Name="ProxyPresetCombo" Width="250" SelectionChanged="ProxyPresetCombo_SelectionChanged" />
-                            <Button Margin="8,0,0,0" Click="DeleteProxyPreset_Click"
+                        <ListBox x:Name="ProxySourceList" Height="150"
+                                 SelectionChanged="ProxySourceList_SelectionChanged"
+                                 PreviewMouseLeftButtonDown="ProxySourceList_PreviewMouseLeftButtonDown"
+                                 PreviewMouseMove="ProxySourceList_PreviewMouseMove"
+                                 DragOver="ProxySourceList_DragOver"
+                                 Drop="ProxySourceList_Drop"
+                                 KeyDown="ProxySourceList_KeyDown"
+                                 AllowDrop="True" />
+                        <TextBlock Margin="0,4,0,2" Foreground="{DynamicResource Skin.TextSecondary}" TextWrapping="Wrap"
+                                   Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy.dragHint]}" />
+                        <WrapPanel Margin="0,4,0,0">
+                            <Button Click="AddProxyPreset_Click" Margin="0,0,6,6"
+                                    Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy.add]}" />
+                            <Button Click="CopyProxyPreset_Click" Margin="0,0,6,6"
+                                    Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy.copy]}" />
+                            <Button Click="DeleteProxyPreset_Click" Margin="0,0,6,6"
                                     Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy.remove]}" />
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                            <Button Click="ResetProxyPresets_Click" Margin="0,0,6,6"
+                                    Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy.restoreDefaults]}" />
+                            <Button Click="OpenProxyFolder_Click" Margin="0,0,6,6"
+                                    Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy.openFolder]}" />
+                            <Button Click="CleanupProxies_Click" Margin="0,0,6,6"
+                                    Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy.cleanup]}" />
+                        </WrapPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,2,0,6">
                             <TextBlock VerticalAlignment="Center" Margin="0,0,6,0"
                                        Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy.name]}" />
-                            <TextBox x:Name="ProxyNameBox" Width="160" VerticalContentAlignment="Center" />
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock VerticalAlignment="Center" Margin="0,0,6,0"
-                                       Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy.size]}" />
-                            <TextBox x:Name="ProxyWidthBox" Width="62" VerticalContentAlignment="Center" />
-                            <TextBlock VerticalAlignment="Center" Margin="4,0" Text="×" />
-                            <TextBox x:Name="ProxyHeightBox" Width="62" VerticalContentAlignment="Center" />
+                            <TextBox x:Name="ProxyNameBox" Width="150" VerticalContentAlignment="Center"
+                                     LostFocus="ProxyEdit_LostFocus" KeyDown="ProxyEdit_KeyDown" />
                             <TextBlock VerticalAlignment="Center" Margin="12,0,6,0"
-                                       Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy.fps]}" />
-                            <TextBox x:Name="ProxyFpsBox" Width="46" VerticalContentAlignment="Center" />
-                            <Button Margin="10,0,0,0" Click="SaveProxy_Click"
-                                    Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy.apply]}" />
-                            <Button Margin="8,0,0,0" Click="AddProxyPreset_Click"
-                                    Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy.add]}" />
+                                       Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy.size]}" />
+                            <TextBox x:Name="ProxyWidthBox" Width="54" VerticalContentAlignment="Center"
+                                     LostFocus="ProxyEdit_LostFocus" KeyDown="ProxyEdit_KeyDown" />
+                            <TextBlock VerticalAlignment="Center" Margin="4,0" Text="×" />
+                            <TextBox x:Name="ProxyHeightBox" Width="54" VerticalContentAlignment="Center"
+                                     LostFocus="ProxyEdit_LostFocus" KeyDown="ProxyEdit_KeyDown" />
                         </StackPanel>
-                        <TextBlock x:Name="ProxyStatus" Margin="0,8,0,0" Foreground="{DynamicResource Skin.TextSecondary}"
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                            <TextBlock VerticalAlignment="Center" Margin="0,0,6,0"
+                                       Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy.fps]}" />
+                            <TextBox x:Name="ProxyFpsBox" Width="46" VerticalContentAlignment="Center"
+                                     LostFocus="ProxyEdit_LostFocus" KeyDown="ProxyEdit_KeyDown" />
+                        </StackPanel>
+                        <TextBlock Margin="0,0,0,4" Foreground="{DynamicResource Skin.TextSecondary}" TextWrapping="Wrap"
+                                   Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[settings.proxy.editHint]}" />
+                        <TextBlock x:Name="ProxyUsageText" Margin="0,2,0,0" Foreground="{DynamicResource Skin.TextSecondary}" />
+                        <TextBlock x:Name="ProxyStatus" Margin="0,4,0,0" Foreground="{DynamicResource Skin.TextSecondary}"
                                    TextWrapping="Wrap" />
                     </StackPanel>
 

@@ -2,6 +2,9 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
 using LiteCut.App.I18n;
 using LiteCut.Core;
 using LiteCut.Core.Config;
@@ -37,8 +40,13 @@ public partial class SettingsWindow : Window
             UpdateShellStatus(null);
             UpdateCategorySelection();
             App.Languages.Changed += OnLanguageChanged;
+            App.PreviewSettingsChanged += OnPreviewSettingsChanged;
         };
-        Closed += (_, _) => App.Languages.Changed -= OnLanguageChanged;
+        Closed += (_, _) =>
+        {
+            App.Languages.Changed -= OnLanguageChanged;
+            App.PreviewSettingsChanged -= OnPreviewSettingsChanged;
+        };
     }
 
     private void OnLanguageChanged(object? sender, EventArgs e)
@@ -54,58 +62,121 @@ public partial class SettingsWindow : Window
         LoadProxySettings();
     }
 
-    // ---------- 预览代理 ----------
+    // ---------- 预览代理（Alpha_v0.9.2：默认原画；列表点选即生效；按住拖动排序） ----------
+
+    /// <summary>设置列表的一行：第一行是原画（不可拖、不可删、不可改），其后是代理预设。</summary>
+    private sealed class ProxyRow
+    {
+        public required string Id { get; init; }
+        public required string Label { get; init; }
+        public bool IsOriginal => Id == Preferences.SourceOriginal;
+        public override string ToString() => Label;
+    }
+
+    private Point _proxyDragStart;
+    private ProxyRow? _proxyDragRow;
+
+    private static string ProxyDir => ProxyService.ProxiesDir(App.Paths.UserDir);
+
+    private string ActiveProxySourceId => App.Prefs.ActivePreset?.Id ?? Preferences.SourceOriginal;
 
     private void LoadProxySettings()
     {
-        if (ProxyWidthBox is null) return;
-        ReloadProxyPresets(null);
-        FillProxyFieldsFromSelection();
-        if (ProxyStatus is not null) ProxyStatus.Text = "";
+        if (ProxySourceList is null) return;
+        ReloadProxyList();
+        ProxyStatus.Text = "";
     }
 
-    private ProxyPreset? SelectedProxyPreset()
+    /// <summary>按偏好里的预设顺序重建设置页列表，选中当前预览来源（原画或某个预设）。</summary>
+    private void ReloadProxyList()
     {
-        if (ProxyPresetCombo?.SelectedItem is ComboBoxItem { Tag: string id })
-            return App.Prefs.ProxyPresets.FirstOrDefault(p => p.Id == id);
-        return null;
-    }
-
-    private static string ProxyPresetLabel(ProxyPreset p) => $"{p.Name} · {p.Width}×{p.Height} @ {p.Fps} fps";
-
-    private void ReloadProxyPresets(string? selectId)
-    {
-        if (ProxyPresetCombo is null) return;
+        if (ProxySourceList is null) return;
         _syncing = true;
         try
         {
-            ProxyPresetCombo.Items.Clear();
+            var active = ActiveProxySourceId;
+            var inUse = Loc["settings.proxy.inUse"];
+            var rows = new List<ProxyRow>
+            {
+                new() { Id = Preferences.SourceOriginal, Label = Loc["settings.proxy.original"] }
+            };
             foreach (var p in App.Prefs.ProxyPresets)
-                ProxyPresetCombo.Items.Add(new ComboBoxItem { Content = ProxyPresetLabel(p), Tag = p.Id });
-            var wanted = selectId ?? App.Prefs.ProxyPresetId;
-            ProxyPresetCombo.SelectedItem = ProxyPresetCombo.Items.OfType<ComboBoxItem>()
-                                                .FirstOrDefault(i => (string)i.Tag == wanted)
-                                            ?? ProxyPresetCombo.Items[0];
+            {
+                var label = $"{p.Name} · {p.Width}×{p.Height} @ {p.Fps} fps";
+                if (string.Equals(p.Id, active, StringComparison.OrdinalIgnoreCase)) label += " · " + inUse;
+                rows.Add(new ProxyRow { Id = p.Id, Label = label });
+            }
+            ProxySourceList.ItemsSource = null;
+            ProxySourceList.ItemsSource = rows;
+            ProxySourceList.DisplayMemberPath = nameof(ProxyRow.Label);
+            ProxySourceList.SelectedItem = rows.FirstOrDefault(r => string.Equals(r.Id, active, StringComparison.OrdinalIgnoreCase)) ?? rows[0];
         }
         finally { _syncing = false; }
+        RefreshProxyEditor();
+        UpdateProxyUsage();
     }
 
-    private void FillProxyFieldsFromSelection()
+    private ProxyRow? SelectedProxyRow => ProxySourceList?.SelectedItem as ProxyRow;
+
+    private ProxyPreset? SelectedProxyPreset()
     {
+        var row = SelectedProxyRow;
+        if (row is null || row.IsOriginal) return null;
+        return App.Prefs.ProxyPresets.FirstOrDefault(p => string.Equals(p.Id, row.Id, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>把选中预设的名称/规格填进编辑框；原画行时禁用编辑框。</summary>
+    private void RefreshProxyEditor()
+    {
+        if (ProxyNameBox is null) return;
         var preset = SelectedProxyPreset();
-        if (preset is null) return;
+        var has = preset is not null;
+        ProxyNameBox.IsEnabled = ProxyWidthBox.IsEnabled = ProxyHeightBox.IsEnabled = ProxyFpsBox.IsEnabled = has;
+        if (preset is null)
+        {
+            ProxyNameBox.Text = "";
+            ProxyWidthBox.Text = "";
+            ProxyHeightBox.Text = "";
+            ProxyFpsBox.Text = "";
+            return;
+        }
         ProxyNameBox.Text = preset.Name;
         ProxyWidthBox.Text = preset.Width.ToString(CultureInfo.InvariantCulture);
         ProxyHeightBox.Text = preset.Height.ToString(CultureInfo.InvariantCulture);
         ProxyFpsBox.Text = preset.Fps.ToString(CultureInfo.InvariantCulture);
     }
 
-    private void ProxyPresetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void ProxySourceList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_syncing) return;
-        FillProxyFieldsFromSelection();
-        if (ProxyStatus is not null) ProxyStatus.Text = "";
+        if (_syncing || ProxySourceList.SelectedItem is not ProxyRow row) return;
+        if (string.Equals(ActiveProxySourceId, row.Id, StringComparison.OrdinalIgnoreCase)) return;
+        App.Prefs.PreviewSource = row.Id;
+        App.Log.Info("preview-source", ("source", row.Id), ("from", "settings"));
+        if (!SaveProxyPrefs()) return;
+        RefreshProxyEditor();
     }
+
+    private bool SaveProxyPrefs()
+    {
+        if (App.SavePreviewSettings()) return true;
+        if (ProxyStatus is not null) ProxyStatus.Text = Loc["settings.proxy.saveFailed"];
+        return false;
+    }
+
+    /// <summary>
+    /// 主窗快捷选择器或本窗口改了预览设置后的统一刷新。用 BeginInvoke 延后到当前输入事件之后，
+    /// 这样在编辑框失焦提交后紧接着点击另一行时，列表重建不会吞掉这次点击的选中。
+    /// </summary>
+    private void OnPreviewSettingsChanged(object? sender, EventArgs e)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(ReloadProxyList), DispatcherPriority.Background); return; }
+        Dispatcher.BeginInvoke(new Action(ReloadProxyList), DispatcherPriority.Background);
+    }
+
+    private static bool IsValidProxyFields(int w, int h, int fps) =>
+        w >= ProxyService.MinWidth && w <= ProxyService.MaxWidth &&
+        h >= ProxyService.MinHeight && h <= ProxyService.MaxHeight &&
+        fps >= ProxyService.MinFps && fps <= ProxyService.MaxFps;
 
     private bool TryReadProxyFields(out int nw, out int nh, out int nf)
     {
@@ -113,9 +184,7 @@ public partial class SettingsWindow : Window
         if (!int.TryParse(ProxyWidthBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var w) ||
             !int.TryParse(ProxyHeightBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var h) ||
             !int.TryParse(ProxyFpsBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var fps) ||
-            w < ProxyService.MinWidth || w > ProxyService.MaxWidth ||
-            h < ProxyService.MinHeight || h > ProxyService.MaxHeight ||
-            fps < ProxyService.MinFps || fps > ProxyService.MaxFps)
+            !IsValidProxyFields(w, h, fps))
         {
             return false;
         }
@@ -125,43 +194,131 @@ public partial class SettingsWindow : Window
         return true;
     }
 
-    private void SaveProxyPreferences()
+    private void ProxyEdit_LostFocus(object sender, RoutedEventArgs e)
     {
-        var active = App.Prefs.ProxyPresets.FirstOrDefault(p => p.Id == App.Prefs.ProxyPresetId) ?? App.Prefs.ProxyPresets[0];
-        App.Prefs.ProxyWidth = active.Width;
-        App.Prefs.ProxyHeight = active.Height;
-        App.Prefs.ProxyFps = active.Fps;
-        try { App.Prefs.Save(App.Paths.PreferencesFile); }
-        catch (Exception ex) { App.Log.Warn("prefs-save-failed", ("exception", ex.Message)); }
+        if (_syncing) return;
+        CommitProxyEdit();
     }
 
-    private void SaveProxy_Click(object sender, RoutedEventArgs e)
+    private void ProxyEdit_KeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Enter)
+        {
+            CommitProxyEdit();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            RefreshProxyEditor();
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>回车或失焦提交：改名校验不重复；改尺寸/帧率后旧规格代理作废（文件名带规格键）。</summary>
+    private void CommitProxyEdit()
+    {
+        if (_syncing) return;
+        var preset = SelectedProxyPreset();
+        if (preset is null) return;
         if (!TryReadProxyFields(out var nw, out var nh, out var nf))
         {
             ProxyStatus.Text = Loc["settings.proxy.invalid"];
+            RefreshProxyEditor();
             return;
         }
-        var preset = SelectedProxyPreset();
-        if (preset is null) return;
-        var name = ProxyNameBox.Text.Trim();
-        preset.Name = string.IsNullOrWhiteSpace(name) ? $"{nh}p" : name;
+        var name = (ProxyNameBox.Text ?? "").Trim();
+        if (name.Length == 0)
+        {
+            ProxyStatus.Text = Loc["settings.proxy.emptyName"];
+            RefreshProxyEditor();
+            return;
+        }
+        if (App.Prefs.ProxyPresets.Any(p => !ReferenceEquals(p, preset) &&
+                                            string.Equals((p.Name ?? "").Trim(), name, StringComparison.OrdinalIgnoreCase)))
+        {
+            ProxyStatus.Text = string.Format(Loc["settings.proxy.dup"], name);
+            RefreshProxyEditor();
+            return;
+        }
+        var specChanged = preset.Width != nw || preset.Height != nh || preset.Fps != nf;
+        if (!specChanged && string.Equals(preset.Name, name, StringComparison.Ordinal))
+        {
+            RefreshProxyEditor();
+            return;
+        }
+        preset.Name = name;
         preset.Width = nw;
         preset.Height = nh;
         preset.Fps = nf;
-        App.Prefs.ProxyPresetId = preset.Id;
-        SaveProxyPreferences();
-        App.Log.Info("proxy-prefs-set", ("width", nw), ("height", nh), ("fps", nf));
-        ReloadProxyPresets(preset.Id);
-        FillProxyFieldsFromSelection();
-        ProxyStatus.Text = string.Format(Loc["settings.proxy.applied"], nw, nh, nf);
+        App.Log.Info("proxy-preset-updated", ("id", preset.Id), ("name", name), ("width", nw), ("height", nh), ("fps", nf));
+        var ok = SaveProxyPrefs();
+        ReloadProxyList();
+        if (ok) ProxyStatus.Text = specChanged ? string.Format(Loc["settings.proxy.rebuild"], name) : Loc["settings.proxy.saved"];
+    }
+
+    private string UniqueProxyName(string baseName)
+    {
+        var stem = string.IsNullOrWhiteSpace(baseName) ? "proxy" : baseName.Trim();
+        var candidate = stem;
+        var n = 2;
+        while (App.Prefs.ProxyPresets.Any(p => string.Equals((p.Name ?? "").Trim(), candidate, StringComparison.OrdinalIgnoreCase)))
+            candidate = $"{stem} {n++}";
+        return candidate;
+    }
+
+    private static string NewProxyPresetId() => "custom-" + Guid.NewGuid().ToString("N")[..6];
+
+    private void FocusProxyName()
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (ProxyNameBox is { IsEnabled: true })
+            {
+                ProxyNameBox.Focus();
+                ProxyNameBox.SelectAll();
+            }
+        }), DispatcherPriority.Input);
     }
 
     private void AddProxyPreset_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryReadProxyFields(out var nw, out var nh, out var nf))
+        if (App.Prefs.ProxyPresets.Count >= 12)
         {
-            ProxyStatus.Text = Loc["settings.proxy.invalid"];
+            ProxyStatus.Text = Loc["settings.proxy.max"];
+            return;
+        }
+        var w = 1280;
+        var h = 720;
+        var fps = 30;
+        if (TryReadProxyFields(out var fw, out var fh, out var ff))
+        {
+            w = fw;
+            h = fh;
+            fps = ff;
+        }
+        var preset = new ProxyPreset
+        {
+            Id = NewProxyPresetId(),
+            Name = UniqueProxyName($"{h}p"),
+            Width = w,
+            Height = h,
+            Fps = fps
+        };
+        App.Prefs.ProxyPresets.Add(preset);
+        App.Prefs.PreviewSource = preset.Id;
+        App.Log.Info("proxy-preset-added", ("id", preset.Id), ("name", preset.Name), ("width", w), ("height", h), ("fps", fps));
+        var ok = SaveProxyPrefs();
+        ReloadProxyList();
+        if (ok) ProxyStatus.Text = string.Format(Loc["settings.proxy.added"], preset.Name);
+        FocusProxyName();
+    }
+
+    private void CopyProxyPreset_Click(object sender, RoutedEventArgs e)
+    {
+        var src = SelectedProxyPreset();
+        if (src is null)
+        {
+            ProxyStatus.Text = Loc["settings.proxy.selectPreset"];
             return;
         }
         if (App.Prefs.ProxyPresets.Count >= 12)
@@ -169,42 +326,183 @@ public partial class SettingsWindow : Window
             ProxyStatus.Text = Loc["settings.proxy.max"];
             return;
         }
-        var name = ProxyNameBox.Text.Trim();
-        var preset = new ProxyPreset
+        var copy = new ProxyPreset
         {
-            Id = "custom-" + Guid.NewGuid().ToString("N")[..6],
-            Name = string.IsNullOrWhiteSpace(name) ? $"{nh}p" : name,
-            Width = nw,
-            Height = nh,
-            Fps = nf
+            Id = NewProxyPresetId(),
+            Name = UniqueProxyName(src.Name + " " + Loc["settings.proxy.copySuffix"]),
+            Width = src.Width,
+            Height = src.Height,
+            Fps = src.Fps
         };
-        App.Prefs.ProxyPresets.Add(preset);
-        App.Prefs.ProxyPresetId = preset.Id;
-        SaveProxyPreferences();
-        App.Log.Info("proxy-preset-added", ("id", preset.Id), ("width", nw), ("height", nh), ("fps", nf));
-        ReloadProxyPresets(preset.Id);
-        FillProxyFieldsFromSelection();
-        ProxyStatus.Text = string.Format(Loc["settings.proxy.added"], ProxyPresetLabel(preset));
+        var idx = App.Prefs.ProxyPresets.IndexOf(src);
+        App.Prefs.ProxyPresets.Insert(Math.Min(idx + 1, App.Prefs.ProxyPresets.Count), copy);
+        App.Prefs.PreviewSource = copy.Id;
+        App.Log.Info("proxy-preset-copied", ("from", src.Id), ("id", copy.Id), ("name", copy.Name));
+        var ok = SaveProxyPrefs();
+        ReloadProxyList();
+        if (ok) ProxyStatus.Text = string.Format(Loc["settings.proxy.copied"], copy.Name);
+        FocusProxyName();
     }
 
     private void DeleteProxyPreset_Click(object sender, RoutedEventArgs e)
     {
         var preset = SelectedProxyPreset();
-        if (preset is null) return;
-        if (App.Prefs.ProxyPresets.Count <= 1)
+        if (preset is null)
         {
-            ProxyStatus.Text = Loc["settings.proxy.min"];
+            ProxyStatus.Text = Loc["settings.proxy.selectPreset"];
             return;
         }
+        var wasActive = string.Equals(ActiveProxySourceId, preset.Id, StringComparison.OrdinalIgnoreCase);
         App.Prefs.ProxyPresets.Remove(preset);
-        if (App.Prefs.ProxyPresets.All(p => p.Id != App.Prefs.ProxyPresetId))
-            App.Prefs.ProxyPresetId = App.Prefs.ProxyPresets[0].Id;
-        SaveProxyPreferences();
-        App.Log.Info("proxy-preset-removed", ("id", preset.Id));
-        ReloadProxyPresets(App.Prefs.ProxyPresetId);
-        FillProxyFieldsFromSelection();
-        ProxyStatus.Text = string.Format(Loc["settings.proxy.removed"], preset.Name);
+        if (wasActive) App.Prefs.PreviewSource = Preferences.SourceOriginal;
+        App.Log.Info("proxy-preset-removed", ("id", preset.Id), ("name", preset.Name), ("wasActive", wasActive));
+        var ok = SaveProxyPrefs();
+        ReloadProxyList();
+        if (ok) ProxyStatus.Text = string.Format(Loc["settings.proxy.removed"], preset.Name);
     }
+
+    private void ResetProxyPresets_Click(object sender, RoutedEventArgs e)
+    {
+        App.Prefs.ProxyPresets = new List<ProxyPreset>
+        {
+            new() { Id = "1080p", Name = "1080p", Width = 1920, Height = 1080, Fps = 30 },
+            new() { Id = "720p", Name = "720p", Width = 1280, Height = 720, Fps = 30 },
+            new() { Id = "540p", Name = "540p", Width = 854, Height = 480, Fps = 30 }
+        };
+        if (App.Prefs.ActivePreset is null)
+            App.Prefs.PreviewSource = Preferences.SourceOriginal;
+        App.Log.Info("proxy-presets-reset", ("count", App.Prefs.ProxyPresets.Count));
+        var ok = SaveProxyPrefs();
+        ReloadProxyList();
+        if (ok) ProxyStatus.Text = Loc["settings.proxy.restored"];
+    }
+
+    private void OpenProxyFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(ProxyDir);
+            Process.Start(new ProcessStartInfo { FileName = ProxyDir, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            App.Log.Warn("open-proxy-dir-failed", ("exception", ex.Message));
+        }
+    }
+
+    private static string FormatMb(long bytes) => (bytes / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture);
+
+    private void UpdateProxyUsage()
+    {
+        if (ProxyUsageText is null) return;
+        var (files, bytes) = ProxyService.GetDirectoryUsage(ProxyDir);
+        ProxyUsageText.Text = string.Format(Loc["settings.proxy.usage"], FormatMb(bytes), files);
+    }
+
+    private void CleanupProxies_Click(object sender, RoutedEventArgs e)
+    {
+        var (removed, bytes) = ProxyService.CleanupUnused(ProxyDir, App.Prefs.ProxyPresets);
+        App.Log.Info("proxy-cleanup", ("removed", removed), ("bytes", bytes));
+        UpdateProxyUsage();
+        ProxyStatus.Text = string.Format(Loc["settings.proxy.cleanupDone"], removed, FormatMb(bytes));
+    }
+
+    // ----- 鼠标拖动排序（原画行不可拖；落点在目标行上半→之前，下半→之后；落在原画行之前/末尾） -----
+
+    private static ListBoxItem? FindListBoxItem(DependencyObject? source)
+    {
+        while (source is not null and not ListBoxItem)
+        {
+            source = source is Visual ? VisualTreeHelper.GetParent(source) : LogicalTreeHelper.GetParent(source);
+        }
+        return source as ListBoxItem;
+    }
+
+    private void ProxySourceList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        _proxyDragStart = e.GetPosition(ProxySourceList);
+        _proxyDragRow = null;
+        if (e.OriginalSource is DependencyObject d && FindListBoxItem(d)?.DataContext is ProxyRow row && !row.IsOriginal)
+            _proxyDragRow = row;
+    }
+
+    private void ProxySourceList_PreviewMouseMove(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed || _proxyDragRow is null) return;
+        var pos = e.GetPosition(ProxySourceList);
+        if (Math.Abs(pos.Y - _proxyDragStart.Y) < SystemParameters.MinimumVerticalDragDistance &&
+            Math.Abs(pos.X - _proxyDragStart.X) < SystemParameters.MinimumHorizontalDragDistance) return;
+        var row = _proxyDragRow;
+        _proxyDragRow = null;
+        DragDrop.DoDragDrop(ProxySourceList, new DataObject(typeof(ProxyRow), row), DragDropEffects.Move);
+    }
+
+    private void ProxySourceList_DragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(typeof(ProxyRow)) ? DragDropEffects.Move : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void ProxySourceList_Drop(object sender, DragEventArgs e)
+    {
+        _proxyDragRow = null;
+        if (e.Data.GetData(typeof(ProxyRow)) is not ProxyRow dragged || dragged.IsOriginal) return;
+        var list = App.Prefs.ProxyPresets;
+        var from = list.FindIndex(p => string.Equals(p.Id, dragged.Id, StringComparison.OrdinalIgnoreCase));
+        if (from < 0) return;
+        var pos = e.GetPosition(ProxySourceList);
+        var item = FindListBoxItem(ProxySourceList.InputHitTest(pos) as DependencyObject);
+        int to;
+        if (item is null)
+        {
+            double firstTop = 0;
+            if (ProxySourceList.ItemContainerGenerator.ContainerFromIndex(0) is ListBoxItem first)
+            {
+                try { firstTop = first.TransformToAncestor(ProxySourceList).Transform(new Point(0, 0)).Y; } catch { }
+            }
+            to = pos.Y < firstTop ? 0 : list.Count - 1;
+        }
+        else if (item.DataContext is ProxyRow row && row.IsOriginal)
+        {
+            to = 0;
+        }
+        else if (item.DataContext is ProxyRow target)
+        {
+            var t = list.FindIndex(p => string.Equals(p.Id, target.Id, StringComparison.OrdinalIgnoreCase));
+            if (t < 0) return;
+            double top = 0;
+            try { top = item.TransformToAncestor(ProxySourceList).Transform(new Point(0, 0)).Y; } catch { }
+            var before = pos.Y < top + item.ActualHeight / 2;
+            to = before ? (t > from ? t - 1 : t) : (t > from ? t : t + 1);
+        }
+        else return;
+        to = Math.Clamp(to, 0, list.Count - 1);
+        if (to == from) return;
+        if (!Preferences.MovePreset(list, from, to)) return;
+        App.Log.Info("proxy-preset-moved", ("id", dragged.Id), ("from", from), ("to", to), ("by", "drag"));
+        var ok = SaveProxyPrefs();
+        ReloadProxyList();
+        if (ok) ProxyStatus.Text = Loc["settings.proxy.moved"];
+    }
+
+    private void ProxySourceList_KeyDown(object sender, KeyEventArgs e)
+    {
+        if ((Keyboard.Modifiers & ModifierKeys.Alt) == 0) return;
+        if (e.Key != Key.Up && e.Key != Key.Down) return;
+        var preset = SelectedProxyPreset();
+        if (preset is null) return;
+        var list = App.Prefs.ProxyPresets;
+        var from = list.IndexOf(preset);
+        var to = e.Key == Key.Up ? from - 1 : from + 1;
+        e.Handled = true;
+        if (to < 0 || to >= list.Count) return;
+        if (!Preferences.MovePreset(list, from, to)) return;
+        App.Log.Info("proxy-preset-moved", ("id", preset.Id), ("from", from), ("to", to), ("by", "keys"));
+        var ok = SaveProxyPrefs();
+        ReloadProxyList();
+        if (ok) ProxyStatus.Text = Loc["settings.proxy.moved"];
+    }
+
 
     // ---------- 标题栏 ----------
 

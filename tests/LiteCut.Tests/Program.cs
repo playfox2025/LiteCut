@@ -5,6 +5,7 @@ EditingTests.Register();
 SequenceCompositionTests.Register();
 MediaTests.Register();
 PlaybackTests.Register();
+PreviewSourceTests.Register();
 WaveformTests.Register();
 ExportTests.Register();
 IntegrationTests.Register();

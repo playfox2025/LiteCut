@@ -19,7 +19,7 @@ public static class VideoPumpPolicy
         var w = Math.Max(2, width & ~1);
         var h = Math.Max(2, height & ~1);
         return $"-hide_banner -nostdin -loglevel error -ss {FormatSeconds(sourceUs)} -i \"{inputPath}\" -an " +
-               $"-vf \"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2\" " +
+               $"-vf \"scale={w}:{h}:force_original_aspect_ratio=decrease\" " +
                $"-r {fps} -f rawvideo -pix_fmt bgra pipe:1";
     }
 
@@ -28,7 +28,10 @@ public static class VideoPumpPolicy
     /// 2026-12-20 修复「按下播放后画面瞬间缩小」：原来固定把帧补边到 16:9 画布（1280×720 等），
     /// PreviewSurface 按帧自身宽高做 Fit，21:9 素材一开播就被当成 16:9 缩进序列中间；
     /// 画布按素材比例定后，暂停静帧（不补边的 PNG）与播放帧的图层边界一致。
-    /// 素材宽高未知（≤0）时退回上限本身（保持旧行为，pad 兜底保证帧字节数固定）。
+    /// 素材宽高未知（≤0）时退回上限本身。
+    /// 2026-12-20 晚（Alpha_v0.9.2）：scale 不再 pad —— 出帧就是内容比例（与停播静帧一致），
+    /// 这样代理可以按预设等比缩小（如 2580×1080 在 1280×720 预设下出 1280×536），
+    /// 不会把 21:9 内容补成 16:9 画布再被当成 16:9 位图。
     /// </summary>
     public static (int Width, int Height) FitFrameSize(int width, int height, int contentWidth, int contentHeight)
     {

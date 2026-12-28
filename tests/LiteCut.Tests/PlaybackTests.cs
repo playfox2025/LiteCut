@@ -11,7 +11,8 @@ public static class PlaybackTests
             var args = VideoPumpPolicy.BuildArgs(@"C:\videos\a b.mp4", 1_084_000, 640, 360, 30);
             Check.False(args.Contains(" -re "), "不能使用 -re（-re 会让 -ss 偏移与起播延迟按真实时间等待）");
             Check.True(args.Contains("-ss 1.084 -i \"C:\\videos\\a b.mp4\" -an"), "带引号路径 + 0.001s 精度的 -ss");
-            Check.True(args.Contains("scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2"), "缩放补边");
+            Check.True(args.Contains("-vf \"scale=640:360:force_original_aspect_ratio=decrease\" "), "只等比缩放不补边（Alpha_v0.9.2：帧就是内容比例）");
+            Check.False(args.Contains("pad="), "不能再用 pad 把内容补成预设比例（会被当成位图自身比例）");
             Check.True(args.Contains("-r 30 -f rawvideo -pix_fmt bgra pipe:1"), "BGRA 原始帧输出到管道");
             Check.Equal("0", VideoPumpPolicy.FormatSeconds(0), "0 秒格式");
             Check.Equal("12.345", VideoPumpPolicy.FormatSeconds(12_345_000), "毫秒精度");
@@ -44,7 +45,8 @@ public static class PlaybackTests
             Check.True((odd.Width & 1) == 0 && (odd.Height & 1) == 0, "画布宽高取偶数");
             Check.True(odd.Width <= 1280 && odd.Height <= 720, "不超过画质上限");
             var wideFrame = VideoPumpPolicy.BuildArgs("a.mp4", 0, wide.Width, wide.Height, 30);
-            Check.True(wideFrame.Contains("pad=1280:536:(ow-iw)/2:(oh-ih)/2"), "帧泵画布为素材比例 1280×536");
+            Check.True(wideFrame.Contains("scale=1280:536:force_original_aspect_ratio=decrease"), "帧泵画布为素材比例 1280×536");
+            Check.False(wideFrame.Contains("pad="), "1280×536 画布不再补边");
         });
 
         TestRunner.Add("playback: 帧泵按帧号节拍推帧，落后 1.5 帧丢弃追实时", () =>

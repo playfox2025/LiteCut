@@ -94,7 +94,14 @@ public sealed class Asset
     public string Id { get; set; } = Ids.New("ast");
     public string Path { get; set; } = "";
     public string? RelPath { get; set; }
+    /// <summary>旧版代理路径（单文件，无规格）。保留读写兼容；新预览链路不再使用它。</summary>
     public string? ProxyPath { get; set; }
+    /// <summary>预览代理：预设 Id → 代理文件路径（文件名带规格，改规格即换文件）。</summary>
+    public Dictionary<string, string>? Proxies { get; set; }
+    /// <summary>探测到的视频编码（如 h264 / hevc），用于 ProxyPolicy 跳过无意义转码。</summary>
+    public string? VideoCodec { get; set; }
+    /// <summary>探测到的像素格式（如 yuv420p / yuv420p10le），用于判断是否 8-bit。</summary>
+    public string? VideoPixFmt { get; set; }
     public AssetKind Kind { get; set; } = AssetKind.Video;
     public string Name { get; set; } = "";
     public long DurationUs { get; set; }

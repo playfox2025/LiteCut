@@ -420,3 +420,23 @@ T15 真机已验（2026-12-16，用户授权自动操作与截图；程序取 `.
 命名：本版原拟 v0.9.2；按用户「小修复不升版本号、原版本号加 -MMDDHHMM 尾缀」规则改为 v0.9.1-12201505（12-20 15:05）重打包发布，v0.9.2 tag/release 已撤回。
 
 复现台：`.tmp\i121-verify\pumpcheck`（`pumpcheck.csproj` ProjectReference `src\LiteCut.App\LiteCut.App.csproj`；`Program.cs` 调真实 `PlaybackVideoPump` 与 `LayerGeometry.Fit`）。原始帧 `new_1280x536.raw` / `old_1280x720.raw` 与暂停样张 `paused_652x324.png` 同目录（`.tmp` 不入库）。
+
+## T21  Alpha_v0.9.2 预览代理体验改造（I-120 / GitHub #2）（2026-12-28）
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 构建 | 通过 | `dotnet build LiteCut.slnx -c Release` → 0 警告 0 错误（3.0 s） |
+| 全量测试 | 通过 | `dotnet run --project tests\LiteCut.Tests -c Release --no-build` → **118/118**（4.1 s），新增 `PreviewSourceTests` 4 例 |
+| 真实 ffmpeg 端到端 | 通过 | 样例 2580×1080@30 2 s → `ProxyService.TranscodeAsync` 720p 预设 → 产出 `1280×536` h264 yuv420p（21:9 无补边）→ `MediaProbe` 实测 1280×536/h264/yuv420p → 解析器 `IsProxy=true`、`CanvasWidth=1280 CanvasHeight=536`、`NeedsBuild=false`；耗时 722 ms，无 `.part` 残留 |
+| 默认值/迁移 | 通过 | 新 `Preferences` 默认 `PreviewSource="original"`；旧 `preview.quality`：auto→原画，high/medium/low→1080p/720p/540p（按规格匹配/补建），迁移后旧字段置空不再覆盖用户后续选择（单测） |
+| 规则/解析器 | 通过 | `ProxyPolicy.NeedsProxy`：非视频/离线→false；h264+yuv420p+尺寸帧率不超预设→false；hevc/10-bit/超尺寸/超帧率→true（单测）；`Resolve`：原画直放、代理命中、缺代理需重建、规格变更旧文件不复用（单测 + 实测） |
+| 预设列表/排序 | 通过 | 单测：`ProxyPresets` 列表顺序读写往返、`MovePreset` 前移/后移/越界、`ActivePreset` 按 id 或默认第一个、非法编辑被丢弃并保留原名（`CoreTests`/`PreviewSourceTests`） |
+| 规格文件名/清理 | 通过 | `ProxyFileName` = `{id}-{w}x{h}@{fps}.mp4`；`CleanupUnused` 删除无主旧文件/旧式 `{id}.mp4`/`.part` 残件、保留被现存预设规格引用的文件（单测） |
+| 三语 | 通过 | 三套语言各 387 键；脚本核对代码/XAML 引用的键在 zh-CN / zh-TC / en-US 里均存在；旧 `preview.quality.*` 已删 |
+| 打包 | 通过 | 绿色包 `dist\LiteCut-Alpha_v0.9.2-win-x64-green.zip` 99,445,474 B，SHA256 `ae1d28207d0aa04e8d1feccca767daffa503bf4b7b939163a45123d1f8736a05`；安装程序 `dist\LiteCut-Alpha_v0.9.2-win-x64-setup.exe` 69,716,168 B，SHA256 `67831a9eff975cd531ffd2bd9ad9e2bcf0de6e3c026e1a4ec0e15790c5b9e2fe`；`dist\SHA256SUMS.txt` 同步 |
+| 版本资源 | 通过 | publish exe/dll FileVersion 0.9.2.0、ProductVersion `Alpha_v0.9.2+34adec46…`；setup FileVersion 0.1.0.0、ProductVersion `Alpha_v0.9.2`；publish 的 Core.dll 含 `ProxyPolicy/PreviewSourceResolver/CleanupUnused`，LiteCut.dll 含 `ProxyGenerationQueue/UpdateSourceCombo` |
+| 冷启动 / 空闲内存 | 通过 | 1154 / 953 / 939 ms（max 1154，< 2 s）；空闲 WorkingSet 177.3 MB / Private 133.6 MB（< 300 MB） |
+| 开发版冒烟启动 | 通过 | Release exe 起进程 5 s：主窗标题 `LiteCut — 未命名`；日志 `startup ms 1873`、`selfcheck ok=true ffmpeg=true missingEncoders=` 正常；无启动崩溃 |
+| 桌面 GUI 手测（设置页点选/拖动排序、快捷栏即时刷新、切原画/代理播放、后台代理生成提示、三语言三皮肤） | **未做** | 本会话 Computer Use 取用该应用超时未获授权（APP_ACCESS_TIMED_OUT），未做任何真实窗口点击；需用户安装 `Alpha_v0.9.2` 后人工验收 |
+| 安装/卸载 | **未做** | 未在本机执行安装程序/卸载流程 |
+| 首播顿挫 / 音画不同步（#2 其余两项） | **未做** | 仍为遗留：4K 原画首播卡顿策略、音频时钟/PTS 调度本轮未改 |

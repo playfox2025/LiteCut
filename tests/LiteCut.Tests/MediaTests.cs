@@ -54,6 +54,8 @@ public static class MediaTests
             Check.Equal(1280, video.Width, "宽度");
             Check.Equal(720, video.Height, "高度");
             Check.True(video.HasVideo && video.HasAudio, "含视频与音频流");
+            Check.Equal("h264", video.VideoCodec, "视频编码（供代理策略判断是否直通原画）");
+            Check.Equal("yuv420p", video.VideoPixFmt, "像素格式（8-bit 白名单）");
 
             var audio = probe.Probe(Path.Combine(dir, "纯音频 测试.mp3"));
             Check.True(audio.Ok, "音频可探测");

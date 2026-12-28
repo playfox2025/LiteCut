@@ -1,6 +1,6 @@
-# 预览代理体验改造方案（设计稿，与 issue #2 一起做）
+# 预览代理体验改造方案（已实施：Alpha_v0.9.2，2026-12-28）
 
-> 状态：**只定方案，未改代码**（2026-12-20 15:15）。实施时和 GitHub issue #2（导入耗时 / 4K 首播顿挫）合并处理。
+> 状态：**已实施**（2026-12-28，随测试版 `Alpha_v0.9.2` 发布；设计稿定于 2026-12-20 15:15，原写「只定方案，未改代码」）。实施记录见 `issues.md` I-120、`docs\REPORT.md`、`docs\VERIFY.md` T21。与 GitHub issue #2 合并处理的结果：本稿范围（预览来源/代理体验/后台按需生成/播放让路）已落地；#2 的 4K 原画首播顿挫、音频主时钟/PTS 调度仍未做，留待后续。
 > 用户原话（12-20 15:12）：「预览代理的设置应该像皮肤和语言设置一样，而且应该在新建之后立刻刷新，在预览框下的快捷选择按钮同步更新，且可以在设置用鼠标直接拖动更改顺序。预览的自动建议改成原画。然后你再按照你的想法改善一下预览代理修的使用体验。建议：先想，后边和issue#2一起改」
 
 ## 0. 现状（为什么改）
@@ -204,3 +204,22 @@ PreviewSourceResolver.Resolve(asset, prefs)
 - `issues.md` I-120（GitHub #2 的待办）：本方案落地后按阶段勾掉；I-121（播放画面瞬间缩小）的修法（泵出帧 = 内容比例、不加 pad）在 §5 保留为回归项。
 - `docs\HANDOFF.md` §5 第一条已加本方案指针。
 - 相关旧记录：`docs\VERIFY.md`（代理能力 T 项）、`docs\REPORT.md`、`CHANGELOG.md` v0.9.1 系列。
+
+## 13. 实施记录（2026-12-28，Alpha_v0.9.2）
+
+已落地（与上面的设计稿一致的部分）：
+
+- `Preferences.PreviewSource`（`Preferences.OriginalSource` = `"original"`，默认）取代 `PreviewQuality`；旧值迁移 auto→原画、high/medium/low→1080p/720p/540p；`ProxyPresets` 列表顺序即设置页/快捷栏顺序；`MovePreset` 支持拖动排序。
+- 新 `src\LiteCut.Core\Media\PreviewSourceResolver.cs`：`ProxyPolicy.NeedsProxy`（非 h264 / 非 8-bit 白名单像素格式 / fps 高于预设 / 超预设宽高 → 需要代理；其余直放）与 `PreviewSourceResolver.Resolve`（返回来源路径、是否代理、画布尺寸、是否需生成）。
+- `ProxyService`：代理文件名 `{assetId}-{w}x{h}@{fps}.mp4`（`ProxyFileName/ProxyPathFor/SpecKey`）；`TranscodeAsync` 低优先级 + 可暂停（`NtSuspendProcess/NtResumeProcess`）；`GetDirectoryUsage/IsReferencedByPreset/CleanupUnused`。
+- `SettingsWindow` 预览代理块重做为 ListBox（原画第一且不可删、点选即生效、新建/复制/改名/改规格/删除即时保存、鼠标拖动排序 + `Alt+↑/↓`、打开文件夹、清理未使用并显示占用）。
+- `MainWindow`：`SourceCombo` = 原画 + 预设名（同一 `App.Prefs.ProxyPresets`，`App.PreviewSettingsChanged` 事件即时重建并刷新预览/队列）；`ProxyGenerationQueue`（`src\LiteCut.App\Media\ProxyQueue.cs`）后台单并发按需生成，按时间线剪辑离播放头由近到远排序，播放暂停、可取消、状态提示、失败回退原画、成功后写 `Asset.Proxies[presetId]` 并换源刷新。
+- 停播帧/泵都按解析出来的来源与画布尺寸；`VideoPumpPolicy.BuildArgs` 去掉 `pad=`，改为等比 `scale`（I-121 的 `FitFrameSize` 修法保留）；`PausedPreviewSize` 与泵上限一致。
+- `MediaProbe` 像素格式正则修复（两组括号的 h264 行也能解析）；`MediaTests` 增加 h264/yuv420p 断言；`PreviewSourceTests` 4 例（含真实 ffmpeg 端到端 2580×1080→1280×536）。
+
+与设计稿的差异 / 未做：
+
+- 设计稿里标「可取舍」的卡顿提示条（「画面卡顿？试试切到 720p 代理」）未做。
+- 素材箱/时间线素材的「代理/原画」角标本轮未做（部分由快捷栏与状态栏提示替代）。
+- 旧 `ProxyDialog.xaml/.cs` 保留在仓库但已无代码引用（未删）。
+- GUI 手测（验收 10 条）未做：本会话 Computer Use 取用该应用超时未获授权（APP_ACCESS_TIMED_OUT），只完成单测 + 打包脚本真启动 + 开发版冒烟；待用户安装 `Alpha_v0.9.2` 后在真实窗口验收。

@@ -29,7 +29,7 @@ LiteCut 是一款为 Windows 打造的轻量级桌面视频剪辑器。操作逻
 
 ### 功能特性
 
-- **素材箱与代理**：拖拽或对话框导入视频、音频、图片；自动探测分辨率、帧率、时长并生成缩略图；H.264 预览代理预设可增删改（尺寸、帧率）；自动保存工程，离线素材提示。
+- **素材箱与代理**：拖拽或对话框导入视频、音频、图片；自动探测分辨率、帧率、时长并生成缩略图；预览来源统一为「原画（默认）｜H.264 预览代理预设」，预设可增删改（尺寸、帧率）、拖动排序、点选即生效，预览框下快捷选择同步；代理后台按需生成、不挡导入，可清理未使用文件；自动保存工程，离线素材提示。
 - **多轨时间轴**：视频轨、音频轨、文字轨（每类最多 8 条，可增删、自动重编号）；点选/框选、跨轨拖动、拖边裁剪、分割、删除、波纹删除、覆盖粘贴与插入粘贴；事务化撤销/重做（200 步）；缩放、滚动与吸附。
 - **PR 风格编辑手感**：轨道目标（点轨道头，或 `Ctrl+9` / `Ctrl+0`）；编辑点导航（`,` / `.`）；空隙导航（`Shift+;` / `Ctrl+Shift+;`）；逐帧波纹修剪；Q / W / E 修剪到播放头；`Alt` 拖动交界做 Roll；Slip / Slide。快捷键见下表。
 - **音频**：真实波形（ffmpeg RMS 缓存）、音频分离、音量 −100 … +100 dB（0.5 dB 步进，支持滚轮与左右键微调）、静音、播放时多轨实时混音。
@@ -40,13 +40,15 @@ LiteCut 是一款为 Windows 打造的轻量级桌面视频剪辑器。操作逻
 
 ### 下载与安装
 
-前往 [Releases](https://github.com/playfox2025/LiteCut/releases) 下载 **LiteCut v0.9.1-12201505**：
+前往 [Releases](https://github.com/playfox2025/LiteCut/releases) 下载 **LiteCut Alpha_v0.9.2**（测试版，预览代理体验改造，见下方说明）；稳定版仍是 `v0.9.1-12201505`。
 
 | 文件 | 说明 |
 |---|---|
-| `LiteCut-v0.9.1-12201505-win-x64-setup.exe`（约 66.5 MB） | 安装程序，推荐 |
-| `LiteCut-v0.9.1-12201505-win-x64-green.zip`（约 94.8 MB） | 绿色包，解压即用 |
+| `LiteCut-Alpha_v0.9.2-win-x64-setup.exe`（约 66.5 MB） | 安装程序，推荐 |
+| `LiteCut-Alpha_v0.9.2-win-x64-green.zip`（约 94.8 MB） | 绿色包，解压即用 |
 | `SHA256SUMS.txt` | SHA-256 校验值 |
+
+> **Alpha_v0.9.2（测试版，2026-12-28）**：预览代理体验改造——预览来源统一为「原画（默认）｜代理预设」，设置页照皮肤/语言即点即用、鼠标拖动排序，预览框下快捷选择即时同步；导入不再同步转码，选了代理才在后台按需生成（播放时自动暂停、可取消、失败回退原画），已是合规 H.264 的源直接放原画。测试版 Release 标为 prerelease，只保留最新 3 个测试版；稳定版全部保留。
 
 **系统要求**：Windows 10 / 11 x64。两个包都是自包含发布，已带 .NET 运行时，不需要另外安装 .NET。
 
@@ -111,7 +113,7 @@ LiteCut is a lightweight desktop video editor for Windows with an Adobe Premiere
 
 ### Features
 
-- **Media bin & proxies**: drag-and-drop or dialog import of video, audio and images; automatic probing (resolution, frame rate, duration) and thumbnails; editable H.264 preview-proxy presets (size, frame rate); project autosave and offline-media warnings.
+- **Media bin & proxies**: drag-and-drop or dialog import of video, audio and images; automatic probing (resolution, frame rate, duration) and thumbnails; preview source is Original by default or an H.264 preview-proxy preset (editable size/frame rate, drag to reorder, click to apply, quick picker in sync); proxies are generated on demand in the background without blocking import, with unused-file cleanup; project autosave and offline-media warnings.
 - **Multi-track timeline**: video, audio and text tracks (up to 8 per type, add/delete with automatic renumbering); click and marquee selection, cross-track dragging, edge trimming, split, delete, ripple delete, overwrite paste and insert paste; transactional undo/redo (200 steps); zoom, scroll and snapping.
 - **PR-style editing feel**: track targeting (click a track header, or `Ctrl+9` / `Ctrl+0`); edit-point navigation (`,` / `.`); gap navigation (`Shift+;` / `Ctrl+Shift+;`); frame-by-frame ripple trimming; Q / W / E trim-to-playhead operations; `Alt`-drag Roll on a cut; Slip and Slide. See the shortcut table below.
 - **Audio**: real waveforms (ffmpeg RMS cache), audio detach, volume from −100 to +100 dB in 0.5 dB steps (mouse wheel and arrow-key fine tuning), mute, and real-time multi-track audio mixing during playback.
@@ -122,13 +124,15 @@ LiteCut is a lightweight desktop video editor for Windows with an Adobe Premiere
 
 ### Download & install
 
-Download **LiteCut v0.9.1-12201505** from [Releases](https://github.com/playfox2025/LiteCut/releases):
+Download **LiteCut Alpha_v0.9.2** (beta build: preview-proxy experience overhaul) from [Releases](https://github.com/playfox2025/LiteCut/releases); the latest stable small fix remains `v0.9.1-12201505`.
 
 | File | Description |
 |---|---|
-| `LiteCut-v0.9.1-12201505-win-x64-setup.exe` (about 66.5 MB) | Installer (recommended) |
-| `LiteCut-v0.9.1-12201505-win-x64-green.zip` (about 94.8 MB) | Portable package — unzip and run |
+| `LiteCut-Alpha_v0.9.2-win-x64-setup.exe` (about 66.5 MB) | Installer (recommended) |
+| `LiteCut-Alpha_v0.9.2-win-x64-green.zip` (about 94.8 MB) | Portable package — unzip and run |
 | `SHA256SUMS.txt` | SHA-256 checksums |
+
+> **Alpha_v0.9.2 (beta build, 2026-12-28)** — preview source is now one concept: Original (default) or a proxy preset. The proxy list in Settings behaves like Language/Skin (click to apply, drag to reorder); the quick picker under the preview stays in sync. Import no longer transcodes synchronously: proxies are generated on demand in the background only when a preset is selected, paused while playing, cancellable, falling back to Original on failure; sources already compliant H.264 play as-is. Alpha builds are published as prereleases and only the 3 newest test builds are kept.
 
 **Requirements**: Windows 10 / 11 x64. Both packages are self-contained and include the .NET runtime; no separate .NET installation is needed.
 
