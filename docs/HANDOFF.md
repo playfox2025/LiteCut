@@ -12,9 +12,9 @@ LiteCut 是用 C# / .NET 10 / WPF 写的轻量 PR 风格视频剪辑软件（只
 |---|---|
 | 版本 | `Alpha_v0.9.2`（2026-12-28，测试版；AppInfo.Version / csproj InformationalVersion = `Alpha_v0.9.2`，csproj Version = `0.9.2-alpha`、AssemblyVersion/FileVersion = `0.9.2.0`；make-package.ps1 / make-installer.ps1 / installer.nsi 默认值一致；`scripts\installer.nsi` 必须保持 UTF-8 BOM） |
 | 仓库 | https://github.com/playfox2025/LiteCut （公开） |
-| main | 以 `git log` 为准；Alpha_v0.9.2 提交 `PENDING_ALPHA_COMMIT`，此前 34adec4（Alpha 命名规则）、d8fd3ba（测试版留存）、6634b0b（设计稿）、700d93d（v0.9.1-12201505 交接）；工作区干净 |
-| tag | `Alpha_v0.9.2` → 提交 `PENDING_ALPHA_COMMIT`（annotated tag 对象 PENDING_TAG_OBJ）；旧 tag `v0.9.1-12201505` → 70dfadf（tag 对象 a5acd11）、`v0.9.1` → 1d14e35（15e19cc）、`v0.9.0` → f032c57，勿移动 |
-| Release | PENDING_RELEASE_INFO |
+| main | 以 `git log` 为准；Alpha_v0.9.2 提交 `7a8c43e`（完整 7a8c43e9d94a675020a73b1c6b2fe7fd96f81d2d，远端与本地一致），此前 34adec4（Alpha 命名规则）、d8fd3ba（测试版留存）、6634b0b（设计稿）、700d93d（v0.9.1-12201505 交接）；工作区干净 |
+| tag | `Alpha_v0.9.2` → 提交 `7a8c43e`（annotated tag 对象 `fb09c58`，完整 fb09c58e0dbec4654d8d6961db03af9798a24fed；经 REST 创建，本地同名 tag 对象为 dc36614）；旧 tag `v0.9.1-12201505` → 70dfadf（tag 对象 a5acd11）、`v0.9.1` → 1d14e35（15e19cc）、`v0.9.0` → f032c57，勿移动 |
+| Release | 测试版（`prerelease:true`）[Alpha_v0.9.2](https://github.com/playfox2025/LiteCut/releases/tag/Alpha_v0.9.2)，id=501021514；附件 id：green 959072192 / setup 959073954 / SHA256SUMS 959076746；GitHub #2 已回帖（comment 8154162664）；当前测试版 Release 共 1 个（留存上限 3 个） |
 | 产物 | `dist\LiteCut-Alpha_v0.9.2-win-x64-green.zip` 99,445,474 B / 94.8 MB，SHA256 `ae1d28207d0aa04e8d1feccca767daffa503bf4b7b939163a45123d1f8736a05`<br>`dist\LiteCut-Alpha_v0.9.2-win-x64-setup.exe` 69,716,168 B / 66.5 MB，SHA256 `67831a9eff975cd531ffd2bd9ad9e2bcf0de6e3c026e1a4ec0e15790c5b9e2fe`<br>`dist\SHA256SUMS.txt`（322 B，条目与上两行一致） |
 | 质量 | 构建 0 警告；全量测试 **118/118** 通过（~4.1 s；含真实 ffmpeg 导出/代理/波形、撤销、PR 编辑内核、序列合成、i18n 三语、皮肤 8 套、AppPaths、zh-TC 迁移、I-115/116/117、I-119、I-121、I-120 预览来源/代理规则/清理 + 真实 ffmpeg 端到端代理回归） |
 | 实测 | Alpha_v0.9.2 打包脚本（2026-12-28）：冷启动墙钟 1154 / 953 / 939 ms（max 1154，<2 s）；空闲 WorkingSet 177.3 MB / Private 133.6 MB（<300 MB）；publish exe/dll FileVersion 0.9.2.0、ProductVersion `Alpha_v0.9.2+34adec46…`；setup ProductVersion `Alpha_v0.9.2` |
