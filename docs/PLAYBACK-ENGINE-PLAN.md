@@ -370,3 +370,22 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
 ## 15. 一句话给验收
 
 **要的是打开 4K60 原画按空格就直接顺播、声音和嘴型对得上、怎么拖都不卡死；不是先转一分钟代理。** 本计划按 PR 的播放引擎思路把「解码在显存里、像素在 GPU 上、时间听音频的、按下播放前一切已就绪」做进去；做完在 `Alpha_v0.9.3` 测试版交你验收。
+
+## 16. M0 验证结果（2026-12-31）
+
+证据：`.out\evidence\playback-engine\m0.md` + `m0\*.json` + `m0\nanatsukaze-presented.png`；验证台 `.tmp\spike\MfSpike`（不进库）。
+
+- **MF 硬解跑通**（RTX 3060 Ti / Win10 22621）：4K60 H.264（Nanatsukaze）与 2580×1080@60 HEVC（Replay）均协商到 NV12，输出 `IMFDXGIBuffer` 纹理（NV12：3840×2160 arraySize 14 / 2592×1088 arraySize 1）。
+- 200 帧同步读基准：首帧 47.4 / 27.9 ms；读帧 p50 0.48 / 0.51 ms；读帧 p95 1.11 / 0.78 ms；稳态读+blt 7.15 / 2.09 ms；纯读吞吐 1665 / 1867 fps。
+- **D3D11 VideoProcessor → 共享纹理 → D3D9Ex → D3DImage 跑通**，WPF 窗口截图可见解码画面；回读 PNG 颜色/方向正确（黑底 + 水印，未做逐像素色差对比）。
+- 关键坑（已写进 m0.md）：属性 GUID 必须用官方值（D3D manager 流程）；`ID3D10Multithread::SetMultithreadProtected` 是 vtable 槽 5（误调槽 4 会挂死/`Map E_OUTOFMEMORY`）；**`VideoProcessorBlt` 是异步的，EVENT query 不代表像素可见，需 staging Map 这类阻塞读做同步点（首帧约 58–62 ms）**；NV12 纹理是编码对齐尺寸（2592×1088）。
+- 未验证（按计划留到后续）：设备丢失重建、MF 软解/回退、队列深度 12、多线程背压、100 次 seek 泄漏、逐像素色差。
+- 结论：维持 D1（MF + D3D11 手写互操作）不改赛道；进入 M1。
+
+
+## 17. M1 验证结果（2026-12-31）
+
+- 纯逻辑层落地（src\LiteCut.Core\Playback\PlaybackSnapshot.cs / PlaybackClock.cs / FrameQueuePolicy.cs / PlaybackScheduler.cs）：播放快照（轨道层级、半开区间边界、静音/离线、原画/代理路径、音频混音计划、素材源位置映射与 SequenceComposition.SourcePosition 同口径）、QPC 时钟锚点/暂停/续播/拖动、音频时钟帧↔微秒换算与 QPC 外推封顶、帧队列过期/100 ms 迟到阈值/候选选择（≤ now+半帧中最大 PTS、重复 PTS 取靠后）/有界 FIFO 背压、调度器（30/24/60 fps 逐帧出帧、只在换帧时要求上屏、迟到按连续段计一次、多图层独立、预卷就绪、Reset）。
+- 新增 	ests\LiteCut.Tests\PlaybackEngineTests.cs 9 例并注册进 	ests\LiteCut.Tests\Program.cs；旧用例一例未改。
+- 构建 dotnet build LiteCut.slnx -c Release：0 警告 0 错误；全量测试 dotnet run --project tests\LiteCut.Tests -c Release：127/127 通过（原 118 + 新 9），用时 5.4 s。
+- 结论：进入 M2（MfVideoDecoder 硬/软、FfmpegPipeVideoDecoder PTS 版、纹理池、PlaybackSession、	ools\PlaybackBench）。
