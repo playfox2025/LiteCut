@@ -1,0 +1,372 @@
+# 播放引擎重做计划（PR / Mercury 式：解码、像素、时钟、显示一次做对）
+
+> 状态：**计划稿，未实施**（2026-12-31）。所在分支 `exp/gpu-proxy-encode`（自 main `b386854` / `Alpha_v0.9.2` 起）。
+> 关联：GitHub #2（4K 首播顿挫、疑似音画不同步；导入耗时/代理已由 I-120 `Alpha_v0.9.2` 处理）、`docs\PREVIEW-PROXY-PLAN.md`（已实施）、`docs\SPEC.md` §3.5（播放状态机、时钟目标）。
+> 完成后按测试版规矩发 `Alpha_v0.9.3`（prerelease，自动留最新 3 个测试版）交验收。
+
+## 0. 一页结论
+
+不做「先转码再看」的 GPU 代理，也不在旧 ffmpeg 管道上继续换阈值；把播放做成一套与导出完全分开的**原生播放引擎**：
+
+- **解码**：Windows 自带的 Media Foundation + D3D11VA 硬件解码，解码出的 NV12 帧直接是显存里的 `ID3D11Texture2D`；失败退 MF 软件解码，再退旧的 ffmpeg 管道（仅兜底）。
+- **像素/合成**：D3D11 做 NV12→RGB、色彩矩阵、缩放、每层的位移/缩放/旋转/透明度，按轨道顺序把 视频 / 图片 / 文字 全部合到一张 BGRA8 合成表面；文字层只在内容变化时由 WPF 栅格化成纹理并缓存。
+- **显示**：合成表面经 D3D11 共享句柄 → D3D9Ex → WPF `D3DImage` 一次呈现；WPF 只画选框和手柄。不可用时退 `WriteableBitmap` 拷贝路径。UI 线程不碰解码、缩放、颜色转换、逐帧拷贝。
+- **时钟**：有音频就是**音频设备时钟**做主（WASAPI 共享模式 + `IAudioClock`），视频按 PTS 追它；无音轨用 QPC 锚点。落后 > 100 ms 丢帧追新，没帧就保持上一合成帧、绝不推进假时间。
+- **防顿挫**：停播/跳转落定后为播放头**预建会话**（解码器已开、第一帧已解、音频已预缓冲）；按下播放后**预卷 0.5 s**（8~16 帧）再启动时钟。首帧在起播前就在屏幕上。
+- **让路**：播放期间代理转码、波形等后台任务挂起/降优先级，播放结束恢复；导出前暂停播放的现有规矩不变。
+- **硬指标**：原画 4K60 顺播（不依赖代理）；预热命中起播 ≤150 ms、冷起播 ≤300 ms；全程音画差 ≤1 帧、10 分钟不漂移；跳转 ≤200 ms 恢复；空闲内存 <300 MB、包体 <300 MB 不涨。
+
+**约束变更（只在本分支生效，验收通过后改 HANDOFF/SPEC）**：原「只调用外部 ffmpeg（不引入解码/编码库）」扩为——**播放链路允许调用 Windows 自带的 Media Foundation / Direct3D 11 / WASAPI**（系统组件，手写 P/Invoke/COM 互操作，不加 NuGet 包、不新增第三方 dll）；ffmpeg 仍负责导出、代理、音频混音解码、波形与兜底解码。
+
+---
+
+## 1. 现状：为什么旧路修不到底
+
+当前链路（`Alpha_v0.9.2`）：
+
+```
+Play(playheadUs)
+ ├─ PlaybackController：33 ms DispatcherTimer；elapsed = Math.Max(墙钟, waveOut 位置)   （PlaybackController.cs:141-165）
+ ├─ AudioPlayer：每次 TryStart 起一个 ffmpeg -filter_complex 混音 → s16le 48k stereo pipe → waveOut 6×16KB（≈512 ms）   （AudioPlayer.cs:75-169）
+ └─ MainWindow.EnsurePlaybackVideo → PlaybackVideoPump：起 ffmpeg -ss … scale → rawvideo bgra pipe
+        读取线程按「帧号×间隔」Sleep 节拍 → BitmapSource.Create（CPU 拷贝）→ Dispatcher.BeginInvoke → PreviewSurface.SetMedia
+        （PlaybackVideoPump.cs:71-103；MainWindow.xaml.cs:1406-1501；VideoPumpPolicy.cs:17-24；pump.Start(..., fps:30)）
+ 暂停/拖动：FrameService.ExtractAsync 每次另起 ffmpeg 抽 PNG → WPF BitmapSource；PreviewSurface 用 WPF DrawingContext 逐层 DrawImage/文字
+```
+
+每一条都是「能跑」级别的妥协，叠在一起就无法达标：
+
+| 症状 | 直接原因 | 为什么补丁修不掉 |
+|---|---|---|
+| 4K 首播顿一下 | 按下播放才起 ffmpeg；`-ss` 要从关键帧回溯并解码到目标；读线程按 30fps 帧号节拍（`VideoPumpPolicy.Decide`），没有预卷 | 进程启动 + 关键帧回溯 + 首帧穿过 pipe 的时间，怎么调阈值都在 |
+| 疑似音画不同步 | `Math.Max(墙钟, 音频位置)`：墙钟几乎永远更大，实际是**墙钟驱动播放头**；视频 pump 又按自己的 `Stopwatch` 起算，两者没有共同时间原点；`Starting` 只是等 30 ms（PlaybackController.cs:144） | 没有音频主时钟、没有 PTS、没有起播对齐点，改 `Math.Max` 也只是换一个错 |
+| 解码帧路太长 | 解码 →（ffmpeg 内 scale 到固定 ≤1080p 画布）→ rawvideo BGRA 过匿名管道 → .NET 读满帧 → `BitmapSource.Create` 拷贝 → WPF 再位图缩放 | 4K60 BGRA 仅数据量就 ~2 GB/s；管道 + 两次 CPU 拷贝，GPU 白等 |
+| 每次播放/换层重建解码器 | `EnsurePlaybackVideo` 每 33 ms 复查；尺寸/来源/剪辑变了就 `Stop` + `Start` 新 ffmpeg | 没有常驻会话；切层/切剪辑都重新付费 |
+| 暂停与播放两套画面来源 | 暂停走 PNG 抽取、播放走 pump，二者尺寸口径不同（I-121「画面瞬间缩小」即此类） | 两套渲染器必然有口径差；要一个合成器 |
+| 白白丢画质/帧率 | 原画也先缩到 ≤1920×1080 画布、固定 30 fps 出帧（`SourceCanvasSize`/`pump.Start(...,30)`） | 上限写死；而真实预览面板只有 ~1000 px 宽，缩放应在 GPU 按面板像素做 |
+
+**GPU 重编码代理的实测（2026-12-29，本分支调研，同机、取素材前 60 s）**：
+
+| 素材 | 目标 | x264（CPU） | NVENC（GPU） |
+|---|---|---|---|
+| 4K60 H.264 8-bit（Nanatsukaze） | 1080p30 | 28.6 s | 26.7 s（几乎白干，而且码率还大了近一倍） |
+| 4K25 H.264 93.9 Mbps（C0135） | 1080p30 | 14.0 s | 9.2 s |
+| 2580×1080@60 HEVC 8-bit（Replay） | 1920×804@60 | 22.0 s | 4.6 s（唯一大赢） |
+
+重编码还有转码等待、磁盘占用、画质损失，且 PR 并不靠「先转码」来放原画。**结论：放弃把 GPU 重编码代理当解法**；分支名保留不改，方向改为 GPU 原生播放。I-120 的按需代理队列保留，作为弱机/高码率/不愿解码原画时的可选加速，不再是原画顺播的前置条件。
+
+---
+
+## 2. 目标与硬指标
+
+### 2.1 体验目标
+
+1. **原画顺播**：1920×1080 及以下预览画布不再固定上限，源 4K/60 直接解、GPU 缩放到预览面板物理像素；不要求先生成代理。
+2. **起播即画面、即声音**：首帧在按下播放前已合成到屏幕（预热）；按 Play 后时钟直接走。
+3. **音画锁定**：显示的都是「音频时钟此刻该显示的 PTS 帧」；不靠墙钟凑。
+4. **跳转/拖动不崩不黑**：播放中 seek 保持 `playing`；暂停拖动 ≤15 fps 出草图帧，松开后落定到准确帧（预热就绪）。
+5. **一个渲染器**：暂停、拖动、播放都用同一套 GPU 合成，不再出现两种尺寸口径。
+6. **出错有路可退**：硬解不可用/不支持的格式自动换后端并在日志留原因；只有全部失败才进 `error` 卡片（SPEC §3.5）。
+
+### 2.2 硬指标（验收用，全部要可量化、留证据）
+
+| 编号 | 指标 | 门槛 |
+|---|---|---|
+| A1 | 预热命中起播（按 Play → 新画面呈现且音频出声） | ≤ 150 ms（目标值；冷起播 ≤ 300 ms，对应 SPEC §3.5 `starting` 窗口） |
+| A2 | 首播无停顿 | 起播后前 3 s 内不出现 >100 ms 的帧间隔空洞 |
+| A3 | 音画差（显示帧 PTS − 音频时钟，全片抽样/每帧统计） | 平均 \|Δ\| ≤ ½ 帧；最大 \|Δ\| ≤ 1 帧；连续播放 10 分钟漂移 ≤ 1 帧 |
+| A4 | 丢帧率（预热完成后的稳态窗口，按 `SPEC.md:480` 口径记录） | 4K60 H.264、2580×1080@60 HEVC 原画各播 60 s：丢帧 < 0.5%，无 >100 ms 卡顿 |
+| A5 | 播放中跳转 | 目标帧出现并续播 ≤ 200 ms（SPEC R5），状态仍为 playing |
+| A6 | 主进程 CPU / GPU 开销 | 同一 4K60 素材：新引擎主进程 CPU 时间较旧路径下降 ≥ 50%；硬解路径无每帧 CPU 像素拷贝 |
+| A7 | 内存/包体/启动 | 空闲 WorkingSet <300 MB（现有 177 MB 左右），包 <300 MB，冷启动 <2 s 不放宽；100 次跳转后内存/句柄无持续增长 |
+| A8 | 兼容与回退 | 兼容矩阵内全部通过或明确走了哪级回退并记录原因；不崩溃、不静默黑屏 |
+
+---
+
+## 3. 总体架构
+
+```
+UI 线程（WPF Dispatcher）
+  MainWindow / PlaybackController(对外接口保留)
+     │ Play/Pause/Seek/配置改变
+     ▼
+PlaybackEngine（一个进程只有一个，持有 D3D11 设备、屏幕呈现器）
+  └─ PlaybackSession（预热/播放/暂停共用；一次对应一个起点）
+       ├─ PlaybackSnapshot（Core 纯逻辑：图层表、clip→source 映射、音频段）
+       ├─ MasterClock：AudioClock(WASAPI) | QpcClock
+       ├─ VideoLayerDecoder ×N（各自线程）：解码后端 + 有界帧队列（8~16）
+       ├─ AudioPipe：ffmpeg 混音解码 → PCM 环（预卷 120~240 ms）→ WASAPI 输出
+       └─ 渲染循环（CompositionTarget.Rendering / vsync 对齐）
+            Scheduler：clock → 每层取 PTS 帧（丢过期/保持上一帧）
+            GpuCompositor：VideoProcessor 转色+缩放+变换+合成 → 场景纹理（BGRA8）
+            Presenter：D3D11 共享纹理 → D3D9Ex → PreviewSurface 的 D3DImage
+```
+
+### 3.1 `PlaybackSnapshot`（Core，纯逻辑）
+
+- 从 `ProjectDocument` 在某一时刻编译：序列宽高/帧率、可见图层（轨道序 → z 序）、每个 clip 的 `TimelineIn..Out`、`SourceIn`、速度（A10 speed 暂保持现语义，不变速渲染）、变换/文字快照、素材路径与来源（原画/代理由 `PreviewSourceResolver` 决定，回退路径由它给出）、音频段（复用 `SequenceComposition.BuildAudioMix` 的输入计划）。
+- `Clip→Source` 映射沿用 `SequenceComposition.SourcePosition` 口径，统一成 `TimelineUsToSourceUs(snapshot, layer, timelineUs)`；所有后端只消费 snapshot，不直接读 `ProjectDocument`，保证一次会话内口径稳定。
+- 文档变更（编辑/撤销）→ 旧 snapshot 作废，新会话按当前播放头重建（播放中就同位置重起，保持 `playing`）。
+
+### 3.2 `IVideoDecoder` 三个后端（详见 §5）
+
+同一个接口（`Open` / `ReadNextFrame` / `Seek` / `Dispose`；帧带 `SourcePtsUs`、尺寸、色彩参数、`ID3D11Texture2D` 或回退字节缓冲）：
+
+1. **MF 硬解（首选）**：Media Foundation `IMFSourceReader` + `IMFDXGIDeviceManager`，输出 NV12、帧留在显存（`IMFDXGIBuffer` → `ID3D11Texture2D` + subresource）。
+2. **MF 软解**：同接口，系统内存样本（RGB32/NV12）→ 上传一次到 D3D11 纹理；适用于「容器/编码 MF 认，但本机无硬解 MFT」。
+3. **ffmpeg 管道兜底**：把现有 `PlaybackVideoPump` 改造为按 PTS 出帧的后端（ffmpeg 仍可试 `-hwaccel auto` 但结果要 hwdownload，不寄予厚望）；仅当 MF 打不开该文件（如 MKV/WebM、无 VP9/AV1 扩展等）时使用。
+
+后端选择逐文件尝试并缓存结果，记 `decode-backend={mf-dxva|mf-sw|ffmpeg} reason=…`。
+
+### 3.3 时钟（详见 §4）
+
+- **有音频**：`AudioClock`。WASAPI `IAudioClient`/`IAudioRenderClient` 输出 48 kHz 立体声 16-bit PCM（与现重建的混音一致），位置用 `IAudioClock::GetPosition` 采样 + QPC 在采样点间外推，单位微秒；时钟原点 = 音频设备真正开始出声的锚点。
+- **无音频/全静音**：`QpcClock`，以第一帧呈现时刻为锚点。
+- 所有时刻是 **session 时间** = `timelineUs − startUs`；显示帧的 `ptsSessionUs` 由解码帧的源 PTS 经 snapshot 映射而来，绝不用帧号推算。
+- 播放头 `PositionUs` 只做 UI 展示（≤30 Hz 通知），真相始终是时钟。
+
+### 3.4 会话预热（预建）与预卷
+
+- 停播/跳转松开/打开工程后，防抖 150 ms 为播放头建 `PreparedSession`：开解码器、定位到目标、解出目标帧及后续 0.5 s 帧入队、启动音频解码并预填 120~240 ms PCM；此时把目标帧合成并呈现（暂停画面直接来自同一合成器）。
+- 按 Play：若 `PreparedSession.StartUs == playheadUs` 且 snapshot 仍有效 → **直接启动时钟**（音频设备 Start；视频从队首按 PTS 追）。否则立即重建（冷起播目标 ≤300 ms，先把目标帧呈现出来再等时钟）。
+- 预卷深度：视频 8~16 帧（默认 12，显示 0.5 s@24、0.2 s@60；可按显存预算自适应），音频 120 ms 起。
+- 预卷只在此会话生命周期内保留；停播超时（如 30 s）或换工程/编辑释放解码器以省内存；同时只保留 1 个预热会话。
+- 跳转：`Seek(newUs)` 丢弃队列，`Flush` 各解码器并 `SetCurrentPosition(sourceUs)`（音频重建 ffmpeg 进程/预缓冲），预卷后在同一时钟原点重启——`playing` 状态不中断；显示保持上一个合成帧直到新帧就绪。目标 A5 ≤200 ms。
+- 拖动播放头：复用当前（或临时）会话的解码器做 scrub，节流 ≤15 fps，只解码到展示尺寸并合成；松开后按落点重新预热。旧的「每次抽 PNG 起 ffmpeg」只在兜底后端下保留。
+- 暂停：停止时钟与音频设备输出（不销毁解码器/队列），保持当前呈现帧；再播走热启动，无需重建。应用失去焦点照常播放（SPEC §3.5）。
+
+---
+
+## 4. 调度器与音画同步（Core 纯逻辑可单测 + 引擎里的执行）
+
+### 4.1 选帧规则（每层独立，合成时间相同）
+
+```
+now = clock.PositionUs           // session-relative µs
+drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts > 100ms 则计 dropped 并丢弃（SPEC:480）
+候选 = 队列里最大的 ptsSessionUs ≤ now + halfFrame 的帧（通常就是队首）
+无候选且队列空/只有未来帧 → 保持上一次合成里该层的帧（成立即最后一帧），计 late（连续 late 才记）
+该换帧时：用候选帧替换该层纹理；合成并 Present 一帧（即使只有一层变化）
+```
+
+- 正常 24/25/30/60 fps 素材：每帧显示时长 = 到下一帧 PTS 的间隔（首帧用流帧率/时长估）；VFR 直接按真实 PTS。
+- 迟到阈值：`dropThresholdUs = 100_000`（SPEC 原文），另可按帧间隔微调并写日志；迟到但未超阈值且队列有更新的帧，直接取最新 ≤now 的那帧，不上屏旧帧。
+- 只在需要时合成/呈现（新帧到达或时钟越过换帧点）；不空转 33 ms 重画同一张图。
+- 速度策略：严格按时钟；丢帧只丢视频，绝不停音频时钟/不暂停解码线程（让队列由解码线程自行阻塞背压）。
+
+### 4.2 音频为主时钟（必须改掉的两处旧逻辑）
+
+- `PlaybackController.OnTick`：`Math.Max(clockUs, audioUs)` → 改为 `clock = audioUs`（有音频且设备运行）。音频欠载（环形缓冲空、设备停顿）时时钟**停住**而不是让墙钟继续跑，视频跟着停（保持上一帧），环形缓冲补满恢复——绝不出现「画面越跑越远」。
+- 起点对齐：音频先预缓冲 120 ms+，`Start()` 调用时刻记 `t0`；`AudioClock.PositionUs = playedFrames/48000`（`IAudioClock::GetPosition` 含设备延迟修正），首帧在 `Start()` 前已经呈现为 0 时刻帧；视频选帧用同一 session 原点。这就是「预卷」消除首帧 A/V 错位的机制。
+- 音频混音继续用 ffmpeg `SequenceComposition.BuildAudioMix`（多轨混音、clip volume、fade 已正确），但要**输出整段连续的 48 kHz 立体声 PCM（空隙补静音）**，让时钟跨剪辑/空隙不断；空隙画面黑场但时钟照走。
+- 静音但仍有音频轨：设备照常输出静音流（时钟仍走）；完全无音频轨才用 QPC。
+- 若 WASAPI 初始化失败：退回现有 waveOut（仍作主时钟）并记日志；仍失败则转 QPC + 视频无声（按 SPEC 是否进 error 沿用现行为，测试锁定）。
+
+### 4.3 帧队列（背压）
+
+- 每层一个有界 SPSC 队列（容量可配 8~16）。解码线程：`队列满 → 等空间（带取消/暂停）`；调度器消费后释放槽位。暂停/跳转/停止用 `CancellationToken` 立即唤醒等待者。
+- 帧生命周期：从解码器拿到 `IMFSample`/纹理后引用计数持有，直到被新帧替换才释放/回池；纹理池按尺寸复用，避免每次分配。
+- 队列目标：稳态至少 8 帧（≈0.13~0.5 s 视帧率），预卷阶段先填到 12 帧再启动时钟。
+
+---
+
+## 5. 解码后端（Media Foundation + D3D11VA）
+
+### 5.1 MF 硬解路径
+
+- 互操作手写（`src\LiteCut.App\Interop\MediaFoundation.cs` 等）：`MFStartup`；`MFCreateDXGIDeviceManager` → `ResetDevice(ID3D11Device)`；`MFCreateSourceReaderFromURL`；在 `IMFSourceReader` 属性上设置 D3D Manager；视频流 `SetCurrentMediaType` 为未压缩 NV12（`MFVideoFormat_NV12`），开启视频处理（SourceReader 的高级视频处理/VideoProcessor MFT）；循环 `ReadSample`，检查 `MF_SOURCE_READERF_*` 标志，每个 `IMFSample` 的时间戳即 PTS（100 ns → µs），产物为 `IMFDXGIBuffer` → `GetResource` 得 `ID3D11Texture2D` + subresource。
+- 尺寸/旋转：解码输出原生（或 VP 直接输出到我们的预览画布尺寸，M0 实测哪种稳用哪种）；显示矩阵来自 `MediaProbe` 的 rotate 字段，统一在合成变换里应用（M3 前用测试片确认 MF 是否已自动应用旋转，避免转两次）。
+- 色彩：NV12 → BGRA 用 `ID3D11VideoContext::VideoProcessorBlt`，显式设置输入色彩空间（BT.601/709/2020、limited/full range 由 MF 媒体类型或 ffprobe 给出）；HDR/10-bit 第一版不做，走 MF 软解/ffmpeg 兜底并记日志（列为已知限制）。
+- `Seek`：`IMFSourceReader::Flush` + `SetCurrentPosition`（`GUID_NULL`/µs 位置），再用 `ReadSample` 解码丢弃到目标 PTS 以保证帧精确（精确 seek 路径，热点缓存）。
+- 缓冲区/键帧策略：只按 PTS 消费，不假设 GOP 结构。
+
+### 5.2 MF 软解路径
+
+同 `IVideoDecoder`，不挂 D3D Manager / 或硬件 MFT 协商失败后 `MF_SOURCE_READER_DISABLE_DXVA` 类路径：系统内存样本（RGB32 最省事）→ `ID3D11DeviceContext::UpdateSubresource` 上纹理。用于「MF 能解但本机无硬解 MFT」的机器。要记录 `decode-backend=mf-sw`。
+
+### 5.3 ffmpeg 管道兜底
+
+- 仅当 MF `IMFSourceReader` 打不开/不支持该容器或编码（如 MKV/WebM、未装 AV1/VP9 扩展）时使用；接口抽象为按 PTS 出帧：给每帧打上 `起点源 PTS + 帧序/帧率` 的估计（VFR 不精确，日志注明 fallback）。
+- 旧 `PlaybackVideoPump` 的进程管理与 `VideoPumpPolicy.BuildArgs` 保留给这一层；主路径不再起 ffmpeg 视频进程。
+- 回退顺序：`MF 硬解 → MF 软解 → ffmpeg 管道 → Error（错误卡片，带日志入口）`；每一级切换只发生一次并缓存，不每次播放反复试探。
+
+---
+
+## 6. GPU 合成与呈现
+
+### 6.1 设备与线程
+
+- `D3D11Device`（`D3D11_CREATE_DEVICE_BGRA_SUPPORT`；用 `ID3D11VideoDevice` 的 VideoProcessor）由 `PlaybackEngine` 唯一持有；适配器与呈现用的 D3D9Ex 设备按 LUID 对齐（多显卡本本选同一颗；不同适配器共享句柄会失败 → 退 WriteableBitmap 呈现路径）。
+- D3D11 立即上下文不是线程安全的：解码 MFT 使用自己的设备管理器线程；我们的合成只用渲染线程的上下文，跨线程调用加锁或各自 DeferredContext，规则写死在 `GpuDevice` 里。
+- 设备丢失/锁屏/RDP 切换：`D3DImage.IsFrontBufferAvailableChanged` 重建呈现链，解码端 `ResetDevice`；失败则临时降级 WriteableBitmap（软件拷贝），恢复后升回。全部记日志。
+
+### 6.2 每帧的合成管线（预览输出尺寸 = 面板物理像素等比适配，不超过序列分辨率；不再写死 1080p/30fps）
+
+1. 清黑（或序列底色）到场景目标 RT（BGRA8，预乘 alpha），分辨率为预览画布 `renderW×renderH`（按面板 DIP × DPI 算，窗口缩放时重建 RT）。
+2. 按层序（与 `SequenceComposition.VisualLayersAt` 相同顺序）绘制每个可见层：
+   - **视频层**：解码 NV12 纹理 → `VideoProcessorBlt` 转 BGRA + 缩放到「该层未变换时的显示矩形」大小（或直接在合成着色器里做 YUV→RGB + 采样；M0/M2 先走 VideoProcessor 的成熟色彩路径）；再以 `TransformState`（X/Y/ScaleX/ScaleY/Rotation/Anchor/Opacity）为仿射矩阵用着色器贴到场景 RT（opacity 乘 alpha）。
+   - **图片层**：现有 `LoadBitmap`（WPF BitmapSource，BGRA32）帧外只加载一次 → 上传纹理缓存 → 同一仿射绘制。
+   - **文字层**：把 `PreviewSurface` 现有文字画法（字体/对齐/字距/行距/描边/背景/阴影）抽成 `TextLayerRasterizer`（WPF FormattedText/DrawingVisual → RenderTargetBitmap）输出 BGRA 位图，按 clip 文本状态哈希缓存纹理；状态没变就不重画。这样文字观感与现状一致，又只是 GPU 贴图。
+3. 合成结果双/三缓冲场景 RT 池：一边画下一帧，一边把已完成帧交给呈现器；绝不在呈现器读取时覆盖。
+4. Present：`D3DImage.Lock(); AddDirtyRect; SetBackBuffer(...); Unlock()` 在 UI 线程（句柄来自当前场景 RT 的共享纹理）；合成在渲染线程。
+5. 预览画布外的留白用面板同色（保持现状），渲染分辨率只覆盖 stage 矩形。
+
+### 6.3 呈现器 `D3DImagePresenter`
+
+- D3D11 纹理带 `D3D11_RESOURCE_MISC_SHARED` → `IDXGIResource::GetSharedHandle` → D3D9Ex `CreateTexture` 打开共享句柄 → `GetSurfaceLevel` → `D3DImage.SetBackBuffer(D3DResourceType.IDirect3DSurface9, ptr)`。
+- 已知限制/对策：WPF 软件渲染（如远程桌面禁用硬件渲染）时 D3DImage 可能不可用或慢 → 走 `WriteableBitmap`（staging 读回 → Write）；句柄跨适配器失败 → 同上回退；`IsFrontBufferAvailable` 变化 → 重建。
+- 渲染循环用 `CompositionTarget.Rendering` 与显示器 vsync 对齐；每帧先读时钟，再决定是否有新候选帧（多数 vsync 不必重画）。禁止 UI 线程 `Thread.Sleep(1)` 定时器驱动画面。
+- `PreviewSurface` 改造：媒体内容改由一个 `ImageSource`（D3DImage）绘制（`DrawImage` 保留原 stage Fit），选择框/手柄/文字编辑手柄等 WPF 叠加层不动；`TimeUs`/`SetMedia` 等旧接口先保留兼容层直到 M5 完成。
+
+---
+
+## 7. 音频引擎（保持 ffmpeg 混音，换输出与时钟）
+
+- **解码/混音**：`SequenceComposition.BuildAudioMix` 继续生成 ffmpeg `-filter_complex`；新增「整段连续输出」：从 `startUs` 到序列尾，空隙补静音（anullsrc 或按段 pad），48 kHz、立体声、s16le pipe；仍由独立喂料线程读。
+- **输出**：`WasapiAudioSink` — `IAudioClient` 共享模式（`AUDCLNT_SHAREMODE_SHARED`、`AUDCLNT_STREAMFLAGS_EVENTCALLBACK`），请求 48k/stereo/16-bit（引擎自动转换），事件线程按 10 ms 粒度从 PCM 环取数据给 `IAudioRenderClient`；预缓冲 120 ms 起（可调到 240 ms），欠载补静音并标记 stall。
+- **时钟**：`IAudioClock::GetPosition`（played frames）+ QPC 外推 → `PositionUs`；`Play()` 前设备不启动（位置 0），`Start()` 后从 0 累计；暂停 `IAudioClient::Stop()` 保留已写缓冲的位置（恢复从暂停点续，或按工程惯例重建会话——M4 选定一种并测）。
+- **事件**：首帧出声时刻、时钟重置、欠载 stall 记日志并可被调度器查询（stall → 视频等）。
+- **失败回退**：WASAPI 不可用 → waveOut（现 `AudioPlayer` 保留为备胎，仍当主时钟）；都失败 → QPC + 无声，按 SPEC 现有 error 语义处理。
+- 静音/音量/渐变继续由 `BuildAudioMix` 的 volume 滤镜负责，引擎不重生混音。
+
+---
+
+## 8. 与其它子系统的协调
+
+| 子系统 | 现在 | 新引擎 |
+|---|---|---|
+| 代理队列 `ProxyGenerationQueue` | 播放时暂停/挂起 ffmpeg（`NtSuspendProcess`）、停止后续跑 | 引擎发出 `PlaybackActiveChanged` → 立即挂起/恢复（已有路径复用，验证播放期间不抢 GPU 解码/磁盘） |
+| 波形/缩略图/其它后台 | 无统一调度 | 同一信号降低优先级或暂停；播放结束恢复 |
+| 导出 | 导出开始自动暂停播放 | 不变；导出与播放不共用解码实例 |
+| 拖拽时间轴/预览 | `RequestPreview` → 每次 ffmpeg 抽 PNG → `FrameService` | 引擎预览（scrub/prepared session）出同一合成器帧；旧 `FrameService` 仅兜底后端保留 |
+| 属性面板/拖动预览手柄 | WPF 实时重绘 | 变换层参数变 → snapshot 失效/层缓存重画；手柄仍是 WPF 覆盖层 |
+| 多图层文字/图片/变换 | WPF `PreviewSurface.OnRender` | §6 的 `GpuCompositor`（M5）；M3 先只接视频层 |
+| 日志 | `playback-start/stop`、`video-pump-start` 等 | 新增 `playback-engine-*`、`playback-stats`（每 10 s 汇总 presented/dropped/late/av-lag/clock/backend）、`playback-seek`、`decode-fallback`；旧事件在兜底后端保留 |
+
+---
+
+## 9. 代码落点
+
+新增（Core，纯逻辑、可被现有 `tests\LiteCut.Tests` 直接引用）：
+
+- `src\LiteCut.Core\Playback\PlaybackSnapshot.cs`（图层/映射/音频段）
+- `src\LiteCut.Core\Playback\PlaybackClock.cs`（`IClock`、`QpcClock` 数学部分、`AudioClockMath`）
+- `src\LiteCut.Core\Playback\FrameQueuePolicy.cs`（有界队列、过期/丢弃判定，纯逻辑）
+- `src\LiteCut.Core\Playback\PlaybackScheduler.cs`（now→每层选帧、丢帧、late 计数）
+
+新增（App，Windows 互操作与引擎）：
+
+- `src\LiteCut.App\Interop\MediaFoundation.cs` / `D3D11.cs` / `Dxgi.cs` / `D3D9.cs` / `Wasapi.cs`（手写 COM/P/Invoke，无 NuGet）
+- `src\LiteCut.App\Playback\Engine\PlaybackEngine.cs`（对外门面：Configure/Prepare/Play/Pause/Seek/Stop/Dispose，事件）
+- `src\LiteCut.App\Playback\Engine\PlaybackSession.cs`
+- `src\LiteCut.App\Playback\Engine\IVideoDecoder.cs`、`VideoFrame.cs`（纹理句柄/ PTS/色彩/引用计数）
+- `src\LiteCut.App\Playback\Engine\MfVideoDecoder.cs`、`FfmpegPipeVideoDecoder.cs`（旧泵改造成按 PTS 出帧）
+- `src\LiteCut.App\Playback\Engine\AudioPipe.cs`、`WasapiAudioSink.cs`、`WaveOutFallback.cs`
+- `src\LiteCut.App\Playback\Engine\GpuDevice.cs`、`GpuCompositor.cs`、`LayerTextureCache.cs`、`TextLayerRasterizer.cs`、`D3DImagePresenter.cs`、`WriteableBitmapPresenter.cs`
+
+修改：
+
+- `src\LiteCut.App\Playback\PlaybackController.cs`（变薄：状态机+事件，委托 Engine；对外 `PositionUs/StateChanged/AudioError/...` 兼容）
+- `src\LiteCut.App\MainWindow.xaml.cs`（`EnsurePlaybackVideo/StartPlaybackVideo/StopPlaybackVideo` → Engine 调用；`OnPlaybackPosition`；预热触发点；proxy 队列让路）
+- `src\LiteCut.App\Preview\PreviewSurface.cs`（接入 D3DImage 画面源；保留手柄/选择框；旧 OnRender 媒体绘制改到合成器）
+- `src\LiteCut.Core\Media\SequenceComposition.cs`（BuildAudioMix 连续输出/补静音；映射函数；`VisualLayersAt` 供 snapshot）
+- `src\LiteCut.Core\Media\VideoPumpPolicy.cs`（仅兜底后端保留；注释改为 fallback）
+- 测试：`tests\LiteCut.Tests\PlaybackTests.cs` 等改写并新增纯逻辑测试；可选 `tools\PlaybackBench\` 无窗口基准（不一定是 slnx 成员）
+
+退役/保留：`PlaybackVideoPump` 作 `FfmpegPipeVideoDecoder` 的内部进程管理保留；`FrameService.ExtractAsync` 仅兜底/导出缩略图用；`ProxyDialog.xaml/.cs` 等无关项不动。`LiteCut.Core` 目标框架仍是 `net10.0`（新增纯逻辑不引入 WPF）；`LiteCut.App` 仍 `net10.0-windows`，**不加任何 PackageReference**。
+
+---
+
+## 10. 分阶段实施（同一引擎的组成部分，按依赖顺序；不设「先凑合版」）
+
+> 每阶段都要求：`dotnet build LiteCut.slnx -c Release` 0 警告 + 全量测试通过（旧测试不得删/降标准；确需改语义的用例重写并写明理由）。新引擎在分支上推进，旧 `PlaybackController` 路径作为开关兜底，默认切到新引擎在 M3 完成时。
+
+**M0 — 最大风险先验证（技术验证 spike）**
+- 手写最小互操作：MF 启动 → `IMFSourceReader` + D3D manager → 从 4K HEVC 2580×1080@60 与 4K60 H.264 各读 200 帧 NV12 `ID3D11Texture2D`，量：是否硬解、首帧耗时、稳态读帧 fps、队列深度 12 时是否稳定。
+- 最小 WPF 窗口：D3D11 → 共享句柄 → D3D9Ex → `D3DImage` 显示能拿到的一帧（含设备丢失重建）；再量 `VideoProcessorBlt` NV12→BGRA 的耗时与颜色正确性。
+- 出口：两条素材至少一条跑通硬解+呈现，另一条给出原因（回退路径）；记录数字进 `.out\evidence\playback-engine\m0.md`。若 MF 硬解在任一目标上不可行，立刻在计划里改选（例如改自管 D3D11VA + ffmpeg 共享库），但先拿数据再改。
+
+**M1 — 纯逻辑层 + 单测（Core）**
+- `PlaybackSnapshot`、`PlaybackScheduler`、`FrameQueuePolicy`、时钟数学：假时钟 + 合成帧，覆盖：正常 24/25/30/60、VFR PTS 跳变、迟到 <100 ms 保持/≤100 ms 丢帧、无帧 late、空隙黑场、无音频 QPC、音频 stall 停走、seek 后重置、预卷就绪判断、场景边界（首帧晚于 0、PTS 乱序/重复）。
+- 出口：新增单测全绿；现有 118 例全绿。
+
+**M2 — 解码后端与会话（无窗口）**
+- `MfVideoDecoder`（硬/软）、`FfmpegPipeVideoDecoder`（PTS 版）、纹理池、`PlaybackSession` 的读帧/队列/seek/取消；`tools\PlaybackBench` 控制台：以真实时钟跑 60 s，输出 JSON：`p50/p95/p99 decode-to-queue`、`dropped`、`late`、`stall`、`seek ms`、后端。
+- 出口：4K60 H.264 与 2580×1080@60 HEVC 原画（1180p 以下预览画布）稳态丢帧 <0.5%、seek ≤200 ms；无句柄/纹理泄漏（循环 100 次 seek 资源平稳）。
+
+**M3 — 接入 App（先单视频层，端到端）**
+- `GpuDevice` + `VideoProcessor` 单层合成 → `D3DImagePresenter` → `PreviewSurface`；`PlaybackEngine`/`PlaybackSession` 接管 `Play()`/`Pause()`/`Seek()`；预热触发、预卷、起播对齐；`PlaybackController` 门面保留兼容；开发开关 `LITECUT_PLAYBACK_ENGINE=legacy|native`（native 默认）。
+- 出口：真机窗口播放 4K60 H.264 与 2580×1080@60 HEVC 原画不靠代理（可先用 .tmp 测试片/用户素材；GUI 手测若 CUA 不可用，用应用内日志数字 + 真实窗口冒烟脚本，最终仍要用户肉眼验收）；首播不顿（日志 `playback-ready` 首帧就绪时刻）、暂停/续播不重建；旧路径兜底开关可用。
+
+**M4 — 音频主时钟**
+- `AudioPipe` 连续 PCM、`WasapiAudioSink`（含 event 线程、`IAudioClock` 时钟）、`AudioClock` 接进调度与 `PlaybackController`；欠载 stall；暂停/续播；seek 重建；无音轨 QPC；WASAPI 失败退 waveOut。
+- 出口：A3 达标（10 分钟漂移 ≤1 帧、抽帧 PTS−clock 统计 max ≤1 帧）；空隙静音、静音轨/无音轨/44.1k 源、丢失设备等用例通过。
+
+**M5 — 全图层 GPU 合成与统一预览**
+- `GpuCompositor` 接 视频层（含缩放/旋转/透明度/多视频层）+ 图片层 + 文字层（`TextLayerRasterizer` 缓存）；`PreviewSurface` 只画 D3DImage + 选择/手柄叠加；暂停/拖动/播放同源；窗口缩放重设 RT；`WriteableBitmapPresenter` 回退。
+- 出口：与旧预览逐项对照清单全过（几何、变换、文字样式、多图层、空隙黑场、离线提示、选框位置、HiDPI）；所有旧功能截图对照留证。
+
+**M6 — 体验收尾与交付**
+- scrub 引擎化、预热点（拖动/选择后）、后台任务让路（代理/波形/优先级）、设备丢失/多显卡/旋转/VFR/10-bit 回退、统计日志与 `playback-stats`；
+- 全量回归：构建 0 警告、全测试通过、打包（绿色包+安装程序+冷启动/内存实测）、文档（SPEC §3.5 / HANDOFF §3.4 & §5 / issues I-122 / VERIFY / REPORT / CHANGELOG / README 如涉及）、`Alpha_v0.9.3` 测试版（prerelease）交验收；验收通过后再合入 main。
+
+---
+
+## 11. 测试与证据矩阵
+
+**纯逻辑单测（Core，进 `LiteCut.Tests`）**：调度选帧（各帧率/VFR/B 帧乱序 PTS/重复 PTS）、丢帧阈值 100 ms 边界、late 保持、预卷填充、seek 代际（旧请求结果丢弃）、音频时钟数学（采样计数/QPC 外推/欠载 stall）、snapshot 映射（clip in/out、空隙、多层）、QPC 路径、无音频。每条都要有「失败会红」的确定性输入。
+
+**无窗口基准（PlaybackBench）**：素材表与度量写 JSON/CSV 至 `.out\evidence\playback-engine\`：
+- H.264 4K60 8-bit（Nanatsukaze 前 60 s）、H.264 4K25 93.9 Mbps（C0135）、HEVC 2580×1080@60（Replay 255 s 前 60 s）、1080p30 普通 H.264、10-bit HDR HEVC（预期回退）、无音轨片段、MKV/WebM（预期 ffmpeg 兜底）、带旋转元数据片段。
+- 指标：起播首帧 ms、预卷帧数、p95 解码入队 ms、presented/dropped/late、AV 差（帧 PTS vs 时钟）avg/max、seek ms、主进程 CPU、GPU 显存峰值、内存/句柄（100 次 seek 前后）、后端与回退原因。
+
+**真机应用验收（对用户可复现的步骤）**：
+1. 打开 4K60 原画（不切代理，默认原画）→ 空格播放：看是否立即有画面/声音、无起播停顿；连续播 ≥60 s；日志 `playback-stats` 判定 A1–A4。
+2. 播放中拖动播放头 5 次 → 每次 ≤200 ms 续播（A5），状态不弹回 stopped；暂停后停 10 s 再播 → 仍热启动。
+3. 多层：V2 视频 + V1 视频 + 图片 + 文字 + 留白空隙 → 对照旧版截图/导出，几何与文字无回归；拖动变换手柄再播 → 位置一致。
+4. 兼容/回退：无硬解（禁用/驱动不支持的机器或文件）→ `decode-backend=mf-sw`/`ffmpeg` 日志，不崩溃；离线素材按既有错误卡片。
+5. 后台：代理生成中按播放 → 代理暂停（I-120 行为保持）；导出自动暂停播放。
+6. 资源：任务管理器/日志核对空闲内存、播放内存、GPU 显存、CPU 对比旧路径；包体/冷启动不退化。
+
+---
+
+## 12. 风险与回退（先想好，不临时慌）
+
+| 风险 | 表现 | 对策 |
+|---|---|---|
+| MF 硬解在部分机器/编码不可用 | 协商失败、花屏、色不对 | M0 先验证；硬解→MF 软解→ffmpeg 兜底三级；逐文件缓存结果并记原因；验收覆盖「硬解被禁用」的人工开关（测试用环境变量） |
+| MF 容器/编码覆盖不如 ffmpeg | MKV/WebM/AV1/VP9/ProRes 等打不开 | 直接走 ffmpeg 兜底后端（同调度器/时钟/合成），不阻塞主路径 |
+| HEVC/AV1 需要系统扩展 | 无解码 MFT | 硬件 MFT 通常由显卡驱动提供；无则软解兜底并提示装扩展/用代理（可选） |
+| 手写 COM 互操作 vtable 错位/引用计数错 | 崩溃、泄漏、随机失败 | 集中 `Interop\`；按官方 vtable 顺序逐条声明；M0 小验证台逐 API 验证；`Marshal.ReleaseComObject` 规则与泄漏检测（100 次 seek/开关） |
+| D3DImage/D3D9Ex 共享链在部分环境不稳 | 黑屏、`IsFrontBufferAvailable=false` | 按适配器 LUID 对齐；监听 front buffer 事件重建；失败退 `WriteableBitmap` 软件呈现（慢但可用）；软件渲染（RDP）不崩 |
+| 多视频层/4K 纹理占显存 | 卡顿/OOM | 队列容量按画布尺寸与显存预算自适应（1080p NV12 队列 12 帧约 37 MB/层）；解码输出可先缩到预览画布；释放不用的层/会话；上限可配并记日志 |
+| 色彩矩阵/range 错 | 偏灰/偏黑/过饱和 | 显式设 VideoProcessor 输入色彩空间；用已知色条素材与 ffmpeg 输出逐像素对比测试；HDR 第一版走兜底并写限制作 |
+| 定时精度/帧节奏 | 24p 在 60 Hz 重复不均、轻微抖 | 用 vsync 回调+高精度 QPC；按 PTS 不是帧号；display 上测帧间隔分布（p99） |
+| 音频设备切换/被占用/独占失败 | 无声或打不开 | 共享模式优先；失败退 waveOut 再退 QPC 无声；沿用/明确 error 语义并写测试 |
+| 暂停/跳转与解码线程死锁 | 界面卡、无法退出 | 所有等待带 `CancellationToken`；停止顺序固定（先取消调度→清队列→停后端→等线程）；压测 100 次快速操作 |
+| 大改回归旧功能 | 预览手柄/文字/多轨坏 | M3 前旧路径开关保留；M5 做逐项对照清单；旧测试全量保留（语义改的只重写不删） |
+
+---
+
+## 13. 决策记录与规范变更
+
+| # | 决定 | 理由 |
+|---|---|---|
+| D1 | 解码用系统 Media Foundation + D3D11VA（手写互操作），不引入 ffmpeg 动态库、不加 NuGet | 系统自带不增包体，帧可直接留在显存；ffmpeg 当兜底与导出保持 GPL 合规 |
+| D2 | 预览画布 = 面板物理像素等比适配（≤序列分辨率），跟随源帧率；废弃固定 1080p 上限与 30 fps 节拍 | 面板只有 ~1000 px 宽，4K 在 GPU 上缩到位最省；60 fps 素材该显示 60 |
+| D3 | 全图层由 D3D11 合成到一个 RT 再呈现（文字/图片仅做缓存纹理），WPF 只画 UI 叠加 | 一次呈现、一个口径、暂停/播放/拖动同源；文字观感沿用 WPF 栅格化避免重写字体渲染 |
+| D4 | 音频仍由 ffmpeg `BuildAudioMix` 混音，输出改用 WASAPI 共享模式；主时钟是音频设备位置，无音频才 QPC | 混音/增益/淡入淡出已被验证正确；时钟/延迟问题在输出与调度侧 |
+| D5 | 回退三层：MF 硬解 → MF 软解 → ffmpeg 管道；呈现回退：D3DImage → WriteableBitmap；各层只切换一次并缓存原因 | 兼容性兜底不阻塞主路径；问题可诊断 |
+| D6 | 本分支改约束：播放允许 OS 自带组件（MF/D3D11/WASAPI），**仍无第三方依赖/无 NuGet**；验收通过后更新 HANDOFF §3.4、§5 与 SPEC §3.5 的「480p/BGRA/30fps 上限」表述 | 旧约束是 ffmpeg 管道时代定的，PR 式引擎必须合法使用 GPU/OS 能力；写明变更免得接手的人撞规矩 |
+
+## 14. 非目标 / 暂不做
+
+- 导出链路不动（继续 ffmpeg 13 个预设）；GPU 硬件编码导出不在本计划。
+- 变速渲染（A10 Speed≠1）、光流补帧、HDR/10-bit 全流程、色彩管理（LUT/示波器）、色彩分级不新增；HDR/10-bit 先按兼容兜底。
+- 代理功能不推翻（I-120 保留）；「卡顿提示条/来源角标」等 I-120 可选项另议。
+- Android/手机版不涉及；`v1.0.0` 仍等手机版。
+- 不引入播放列表/字幕轨等新功能。
+
+## 15. 一句话给验收
+
+**要的是打开 4K60 原画按空格就直接顺播、声音和嘴型对得上、怎么拖都不卡死；不是先转一分钟代理。** 本计划按 PR 的播放引擎思路把「解码在显存里、像素在 GPU 上、时间听音频的、按下播放前一切已就绪」做进去；做完在 `Alpha_v0.9.3` 测试版交你验收。

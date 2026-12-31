@@ -84,6 +84,7 @@ pwsh -NoProfile -File scripts\make-installer.ps1 -Version Alpha_v0.9.2   # 只�
 
 ## 5. 已知遗留 / 可继续做的事（按优先级）
 
+- **播放引擎重做计划（2026-12-31，只定了方案，未改代码）**：`docs\PLAYBACK-ENGINE-PLAN.md`（分支 `exp/gpu-proxy-encode`）——不做 GPU 重编码代理，改为 PR/Mercury 式原生播放引擎（Media Foundation + D3D11VA 硬解、D3D11 全图层合成、D3DImage 呈现、WASAPI 音频主时钟、预热/预卷、三级回退），含硬指标、代码落点、M0~M6 阶段与验收矩阵；改约束：本分支播放允许用 Windows 自带 MF/D3D11/WASAPI（无 NuGet、无第三方 dll），ffmpeg 仍管导出/代理/音频混音/兜底。计划稿未实施，等按 M0 起做。
 - **GitHub #2（open，重复的 #1 已关）**：导入耗时 / 4K 首播顿挫 / 疑似音画不同步。**2026-12-28 已在 `Alpha_v0.9.2` 落地 I-120 预览代理体验改造**：导入不再同步转码（改为选到代理预设才后台按需生成）、后台转码播放时挂起让路、h264 且规格不超预设跳过转码、文件名按规格防旧复用、原画为默认；设计稿 `docs\PREVIEW-PROXY-PLAN.md`（已标已实施）。**仍留在 #2 的未做项**：4K 原画首播顿挫（泵启动/预缓冲/追帧丢帧策略/硬解评估）、音频主时钟 / PTS 调度（当前播放头仍墙钟驱动）、设计稿里标可取舍的卡顿提示条与来源/代理角标。详见 `issues.md` I-120 末尾。
 - **I-118 中文输入法拦截裸字母快捷键**：中文输入法中文模式下，Q/W/E 等裸字母在自动化下发时被 IME 截走（切英文输入法，或把 LiteCut 线程键盘输入语言临时切换后立即生效；Ctrl 组合键不受影响）。下一步：评估在 `Window_PreviewKeyDown`/InputBindings 处理 `ImeProcessedKey`、或至少提示用英文输入；已记录 `issues.md`。
 - **A10 Speed ≠ 1**：只有字段/夹取（0.1..20）/`SourceSpanUs=round(dur×speed)`/导出与属性面板提示（`speed-not-rendered:<id>`）；**没有变速渲染、没有 UI 设置入口**（改 JSON 才见）。T18 第 8 步（手改 speed=2 看提示）尚未人工逐项看，测试已覆盖。
