@@ -1,0 +1,630 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using LiteCut.Core.Playback;
+
+namespace LiteCut.App.Playback.Engine;
+
+public enum EngineSessionState { Idle = 0, Buffering = 1, Playing = 2, Paused = 3, Ended = 4 }
+
+/// <summary>
+/// 原生播放引擎会话（M2：无窗口、单帧展示状态；M3 起由 PlaybackEngine 接到 PreviewSurface）。
+/// 一条解码线程 + 一条调度线程：
+///  · 解码线程：每图层队列未满（容量 depth）就向解码器要下一帧，映射到 session 时间轴后入队；
+///  · 调度线程（≈4 ms）：按 QpcClock 位置跑 PlaybackScheduler，消费队列并换当前帧。
+/// 预卷：Play / Seek 后等每个图层队列 ≥ prebufferFrames（或 EOS）才启动/重启时钟。
+/// 音频时钟、上屏合成在 M3/M4 接入（M2 只有 QPC 时钟 + 帧队列/解码）。
+/// </summary>
+public sealed class PlaybackSession : IDisposable
+{
+    private sealed class Layer
+    {
+        public required string Key;
+        public required PlaybackTrack Track;
+        public required PlaybackClip Clip;
+        public IVideoDecoder? Decoder;
+        public readonly List<VideoFrame> Frames = new();
+        public VideoFrame? Shown;
+        public bool Eos;
+        public string? Error;
+        public long FrameDurUs;
+    }
+
+    private readonly GpuDevice _gpu;
+    private readonly PlaybackSnapshot _snapshot;
+    private readonly string? _ffmpegPath;
+    private readonly int _capacity;
+    private readonly int _prebufferFrames;
+    private readonly object _gate = new();
+    private readonly object _codecGate = new();
+    private readonly QpcClock _clock = new();
+    private readonly PlaybackScheduler _scheduler = new();
+    private readonly List<Layer> _layers = new();
+    private readonly Thread _decodeThread, _tickThread;
+    private readonly AutoResetEvent _wakeDecode = new(false);
+    private readonly Stopwatch _sw = Stopwatch.StartNew();
+    private volatile bool _dispose;
+    private volatile int _stateInt;
+    private bool _wantPlaying;
+    private long _seekGen, _appliedSeekGen;
+    private long _seekTargetUs, _bufferTargetUs;
+    private long _endSessionUs;
+    private long _playStartTicks;
+    private long _seekStartTicks;
+    private bool _seekLatencyPending;
+    private bool _firstFrameReported;
+
+    private long _decoded;
+    private long _presented;
+    private long _droppedPolicy;
+    private long _superseded;
+    private long _lateTotal;
+    private long _seekCount;
+    private long _lastPresentedTicks;
+    private long _gapCount;
+    private long _stallCount;
+    private long _stallTotalUs;
+    private long _maxGapUs;
+    private readonly ConcurrentQueue<double> _decodeLatencyMs = new();
+    private readonly List<double> _presentLagMs = new();
+    private readonly List<double> _seekLatencyMs = new();
+    private readonly List<double> _decodeMsScratch = new();
+
+    public EngineSessionState State => (EngineSessionState)_stateInt;
+    public PlaybackSnapshot Snapshot => _snapshot;
+    /// <summary>首帧上屏（帧变化）耗时：从 Play() 到第一次 FrameChanged，毫秒。</summary>
+    public double? FirstFrameMs { get; private set; }
+    /// <summary>预卷就绪耗时：从 Play()/Seek() 到缓冲完成，毫秒。</summary>
+    public double? BufferReadyMs { get; private set; }
+    public string BackendSummary { get; private set; } = "";
+    public int CodedWidth { get; private set; }
+    public int CodedHeight { get; private set; }
+    public int FpsNum { get; private set; }
+    public int FpsDen { get; private set; } = 1;
+    public string? LastError { get; private set; }
+    /// <summary>诊断/压测用：强制解码后端（null=自动，mf-hw / mf-sw / ffmpeg）。须在 Play()/Seek() 之前设置。</summary>
+    public string? DecoderOverride { get; set; }
+
+    public long DecodedFrames => Interlocked.Read(ref _decoded);
+    public long PresentedFrames => Interlocked.Read(ref _presented);
+    public long DroppedPolicy => Interlocked.Read(ref _droppedPolicy);
+    public long Superseded => Interlocked.Read(ref _superseded);
+    public long LateTotal => Interlocked.Read(ref _lateTotal);
+    public int QueueDepth => _capacity;
+    public int PrebufferFrames => _prebufferFrames;
+    public double[] DecodeLatencyMs => _decodeLatencyMs.ToArray();
+    public double[] PresentLagMs { get { lock (_presentLagMs) return _presentLagMs.ToArray(); } }
+    public double[] SeekLatencyMs { get { lock (_seekLatencyMs) return _seekLatencyMs.ToArray(); } }
+
+    /// <summary>最近一次 MF 定位的分段耗时（诊断用）。</summary>
+    public string? LastSeekDiagnostics
+    {
+        get
+        {
+            lock (_gate)
+                foreach (var l in _layers)
+                    if (l.Decoder is MfVideoDecoder m) return m.SeekDiagnostics;
+            return null;
+        }
+    }
+    public long SeekCount => Interlocked.Read(ref _seekCount);
+    /// <summary>相邻两次换帧的间隔样本数。</summary>
+    public long GapCount => Interlocked.Read(ref _gapCount);
+    /// <summary>卡顿段数：相邻两帧上屏间隔超过 1.5×帧时长（只统计一次播放中途的换帧间隔，seek 后第一帧不算）。</summary>
+    public long StallCount => Interlocked.Read(ref _stallCount);
+    public double StallTotalMs => Interlocked.Read(ref _stallTotalUs) / 1000.0;
+    public double MaxGapMs => Interlocked.Read(ref _maxGapUs) / 1000.0;
+    public long ClockPositionUs { get { try { return _clock.PositionUs; } catch { return -1; } } }
+    public int PendingQueueFrames { get { lock (_gate) return _layers.Sum(l => l.Frames.Count); } }
+    public int HeldShownFrames { get { lock (_gate) return _layers.Count(l => l.Shown != null); } }
+
+    /// <summary>Seek() 后第一帧上屏时触发（参数：毫秒）。</summary>
+    public event Action<double>? SeekPresented;
+
+    public PlaybackSession(GpuDevice gpu, PlaybackSnapshot snapshot, string? ffmpegPath = null, int queueDepth = 12, int prebufferFrames = 8)
+    {
+        _gpu = gpu ?? throw new ArgumentNullException(nameof(gpu));
+        _snapshot = snapshot ?? throw new ArgumentNullException(nameof(snapshot));
+        _ffmpegPath = ffmpegPath;
+        if (queueDepth <= 0) throw new ArgumentOutOfRangeException(nameof(queueDepth));
+        _capacity = queueDepth;
+        _prebufferFrames = Math.Min(Math.Max(1, prebufferFrames), queueDepth);
+        _endSessionUs = ComputeEndSessionUs(snapshot);
+        _decodeThread = new Thread(DecodeLoop) { IsBackground = true, Name = "LiteCut.Playback.Decode" };
+        _tickThread = new Thread(TickLoop) { IsBackground = true, Name = "LiteCut.Playback.Tick" };
+        _decodeThread.Start();
+        _tickThread.Start();
+    }
+
+    private static long ComputeEndSessionUs(PlaybackSnapshot s)
+    {
+        if (s.ToUs.HasValue) return Math.Max(0, s.ToUs.Value - s.FromUs);
+        long max = 0;
+        foreach (var t in s.VideoTracks)
+            if (!t.Muted)
+                foreach (var c in t.Clips) max = Math.Max(max, c.EndUs);
+        return Math.Max(0, max - s.FromUs);
+    }
+
+    // ---------------- public API ----------------
+
+    public void Play()
+    {
+        if (_dispose) return;
+        lock (_gate)
+        {
+            _wantPlaying = true;
+            if ((EngineSessionState)_stateInt == EngineSessionState.Ended)
+            {
+                // 播完后再按播放：从头（或 FromUs）来
+                _seekTargetUs = 0; _seekGen++;
+                _seekLatencyPending = false;
+            }
+            if ((EngineSessionState)_stateInt == EngineSessionState.Idle)
+            {
+                _stateInt = (int)EngineSessionState.Buffering;
+                _bufferTargetUs = 0;
+                // 首次播放也走一次 ApplySeek（tick 线程里建图层 / 开解码器），否则图层表是空的。
+                _seekTargetUs = 0;
+                _seekGen++;
+                _playStartTicks = Stopwatch.GetTimestamp();
+                _seekStartTicks = _playStartTicks;
+                BufferReadyMs = null; FirstFrameMs = null;
+            }
+            else if ((EngineSessionState)_stateInt == EngineSessionState.Paused)
+            {
+                // 由 tick 线程恢复时钟
+            }
+        }
+        _wakeDecode.Set();
+    }
+
+    public void Pause()
+    {
+        if (_dispose) return;
+        lock (_gate) _wantPlaying = false;
+    }
+
+    /// <summary>跳到 session 时间轴上的 sessionUs（微秒）。定位后保持原来的播放/暂停意图。</summary>
+    public void Seek(long sessionUs)
+    {
+        if (_dispose) return;
+        if (sessionUs < 0) sessionUs = 0;
+        if (sessionUs > _endSessionUs) sessionUs = _endSessionUs;
+        lock (_gate)
+        {
+            _seekTargetUs = sessionUs;
+            _seekGen++;
+            Interlocked.Increment(ref _seekCount);
+            _seekStartTicks = Stopwatch.GetTimestamp();
+            _seekLatencyPending = true;
+            if ((EngineSessionState)_stateInt == EngineSessionState.Idle)
+            {
+                _stateInt = (int)EngineSessionState.Buffering;
+                _playStartTicks = _seekStartTicks;
+            }
+        }
+        _wakeDecode.Set();
+    }
+
+    // ---------------- decode thread ----------------
+
+    private void DecodeLoop()
+    {
+        bool lastDidWork = false;
+        while (!_dispose)
+        {
+            if (!lastDidWork)
+            {
+                try { _wakeDecode.WaitOne(15); } catch { break; }
+            }
+            lastDidWork = false;
+            if (_dispose) break;
+            try
+            {
+                lock (_codecGate)
+                {
+                    if (_dispose) break;
+                    bool pendingSeek;
+                    lock (_gate) pendingSeek = _seekGen != _appliedSeekGen || (EngineSessionState)_stateInt == EngineSessionState.Idle;
+                    if (pendingSeek) continue;
+                    for (int li = 0; li < _layers.Count; li++)
+                    {
+                        var layer = _layers[li];
+                        int count;
+                        lock (_gate) count = layer.Frames.Count;
+                        if (count >= _capacity || layer.Eos || layer.Decoder is null) continue;
+
+                        var sw = Stopwatch.GetTimestamp();
+                        VideoFrame? f;
+                        try { f = layer.Decoder.ReadFrame(); }
+                        catch (Exception ex)
+                        {
+                            lock (_gate) { layer.Error = ex.Message; layer.Eos = true; LastError = ex.Message; }
+                            continue;
+                        }
+                        double ms = (Stopwatch.GetTimestamp() - sw) * 1000.0 / Stopwatch.Frequency;
+                        _decodeLatencyMs.Enqueue(ms);
+                        lastDidWork = true;
+                        if (f is null)
+                        {
+                            lock (_gate) layer.Eos = true;
+                            continue;
+                        }
+                        long timelineUs = MapFrameToTimeline(layer.Clip, f.PtsUs);
+                        long sessionUs = timelineUs - _snapshot.FromUs;
+                        if (timelineUs >= layer.Clip.EndUs || sessionUs >= _endSessionUs)
+                        {
+                            f.Dispose();
+                            lock (_gate) layer.Eos = true;
+                            continue;
+                        }
+                        if (timelineUs < layer.Clip.StartUs)
+                        {
+                            // 落在剪辑入点之前的帧（关键帧定位的余量）丢弃
+                            f.Dispose();
+                            continue;
+                        }
+                        f.SessionPtsUs = sessionUs;
+                        f.DurationUs = layer.FrameDurUs;
+                        lock (_gate)
+                        {
+                            if ((EngineSessionState)_stateInt == EngineSessionState.Idle) { f.Dispose(); continue; }
+                            layer.Frames.Add(f);
+                            Interlocked.Increment(ref _decoded);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LastError = ex.ToString();
+                try { Thread.Sleep(5); } catch { }
+            }
+        }
+    }
+
+    private static long MapFrameToTimeline(PlaybackClip clip, long sourcePtsUs)
+    {
+        double speed = clip.Speed <= 0 ? 1.0 : clip.Speed;
+        double timeline = clip.StartUs + (sourcePtsUs - clip.SourceInUs) / speed;
+        return (long)Math.Round(timeline);
+    }
+
+    // ---------------- tick thread ----------------
+
+    private void TickLoop()
+    {
+        while (!_dispose)
+        {
+            try
+            {
+                Step();
+            }
+            catch (Exception ex)
+            {
+                LastError = ex.ToString();
+            }
+            // 混合同步：约 4 ms 一步（Thread.Sleep(1) 在低 timer resolution 下可能是 15 ms）
+            long next = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 4 / 1000;
+            while (!_dispose)
+            {
+                long left = next - Stopwatch.GetTimestamp();
+                if (left <= 0) break;
+                long leftUs = left * 1_000_000 / Stopwatch.Frequency;
+                if (leftUs > 1500) Thread.Sleep(0);
+                else Thread.SpinWait(400);
+            }
+        }
+    }
+
+    private void Step()
+    {
+        // 1) 处理 seek 请求
+        bool applySeek;
+        lock (_gate) applySeek = _seekGen != _appliedSeekGen;
+        if (applySeek) ApplySeek();
+
+        EngineSessionState state = (EngineSessionState)_stateInt;
+        bool want;
+        lock (_gate) want = _wantPlaying;
+
+        if (state == EngineSessionState.Playing && !want)
+        {
+            _clock.Pause();
+            _stateInt = (int)EngineSessionState.Paused;
+            return;
+        }
+        if (state == EngineSessionState.Paused && want)
+        {
+            _clock.Resume();
+            _stateInt = (int)EngineSessionState.Playing;
+            state = EngineSessionState.Playing;
+        }
+        if (state == EngineSessionState.Buffering)
+        {
+            if (!IsBuffered()) return;
+            var target = _bufferTargetUs;
+            _clock.Seek(target);
+            BufferReadyMs = (Stopwatch.GetTimestamp() - _playStartTicks) * 1000.0 / Stopwatch.Frequency;
+            if (want)
+            {
+                _clock.Start(target);
+                _stateInt = (int)EngineSessionState.Playing;
+                state = EngineSessionState.Playing;
+            }
+            else
+            {
+                _stateInt = (int)EngineSessionState.Paused;
+                TickAt(target);
+                return;
+            }
+        }
+        if (state != EngineSessionState.Playing) return;
+
+        long now = _clock.PositionUs;
+        if (now >= _endSessionUs && _endSessionUs > 0)
+        {
+            _clock.Pause();
+            _stateInt = (int)EngineSessionState.Ended;
+            return;
+        }
+        TickAt(now);
+    }
+
+    private bool IsBuffered()
+    {
+        lock (_gate)
+        {
+            if (_layers.Count == 0) return true;
+            foreach (var l in _layers)
+                if (!l.Eos && l.Frames.Count < _prebufferFrames) return false;
+            return true;
+        }
+    }
+
+    private void ApplySeek()
+    {
+        long target;
+        lock (_gate)
+        {
+            _appliedSeekGen = _seekGen;
+            target = _seekTargetUs;
+            _stateInt = (int)EngineSessionState.Buffering;
+            _bufferTargetUs = target;
+            _playStartTicks = _seekStartTicks;
+        }
+        _clock.Pause();
+        lock (_codecGate)
+        {
+            try
+            {
+                RebuildLayersLocked(target);
+            }
+            catch (Exception ex)
+            {
+                LastError = ex.ToString();
+            }
+        }
+        _scheduler.Reset();
+        _lastPresentedTicks = 0;
+    }
+
+    /// <summary>按 sessionUs 处可见的剪辑重建/保留各轨图层（调用方持 _codecGate；tick 线程调）。</summary>
+    private void RebuildLayersLocked(long targetSessionUs)
+    {
+        long timelineUs = _snapshot.FromUs + targetSessionUs;
+
+        // 先清空队列与当前帧
+        lock (_gate)
+        {
+            foreach (var l in _layers)
+            {
+                foreach (var f in l.Frames) f.Dispose();
+                l.Frames.Clear();
+                l.Shown?.Dispose();
+                l.Shown = null;
+                l.Eos = false;
+            }
+        }
+
+        foreach (var track in _snapshot.VideoTracks)
+        {
+            PlaybackClip? clip = PlaybackSnapshot.ClipAt(track, timelineUs);
+            var existing = _layers.FirstOrDefault(l => l.Track.TrackId == track.TrackId);
+            bool usable = clip != null && !clip.IsText && !clip.IsImage && clip.IsOnline && !string.IsNullOrEmpty(clip.AssetPath);
+            if (!usable)
+            {
+                if (existing != null)
+                {
+                    existing.Decoder?.Dispose();
+                    _layers.Remove(existing);
+                }
+                continue;
+            }
+            var c = clip!;
+            long sourceUs = PlaybackSnapshot.TimelineUsToSourceUs(c, timelineUs);
+            if (existing != null && existing.Clip.ClipId == c.ClipId && existing.Decoder != null)
+            {
+                // 同一剪辑：只用解码器定位
+                try { existing.Decoder.Seek(sourceUs); }
+                catch (Exception ex) { LastError = ex.ToString(); }
+                lock (_gate) existing.Eos = false;
+                continue;
+            }
+            if (existing != null)
+            {
+                existing.Decoder?.Dispose();
+                _layers.Remove(existing);
+            }
+            IVideoDecoder? dec = null;
+            try
+            {
+                dec = CreateDecoder(c);
+                dec.Seek(sourceUs);
+            }
+            catch (Exception ex)
+            {
+                LastError = ex.ToString();
+                try { dec?.Dispose(); } catch { }
+                continue;
+            }
+            int fn = dec.FpsNum > 0 ? dec.FpsNum : c.FpsNum;
+            int fd = dec.FpsNum > 0 ? dec.FpsDen : c.FpsDen;
+            if (fn <= 0) { fn = _snapshot.FpsNum; fd = _snapshot.FpsDen; }
+            if (fd <= 0) fd = 1;
+            var layer = new Layer
+            {
+                Key = track.TrackId,
+                Track = track,
+                Clip = c,
+                Decoder = dec,
+                FrameDurUs = (long)Math.Round(fd * 1_000_000.0 / fn),
+            };
+            lock (_gate) _layers.Add(layer);
+            BackendSummary = dec.Backend;
+            CodedWidth = dec.CodedWidth;
+            CodedHeight = dec.CodedHeight;
+            FpsNum = fn; FpsDen = fd;
+        }
+    }
+
+    private IVideoDecoder CreateDecoder(PlaybackClip clip)
+    {
+        switch (DecoderOverride)
+        {
+            case "mf-hw": return new MfVideoDecoder(_gpu, clip.AssetPath!, false);
+            case "mf-sw": return new MfVideoDecoder(_gpu, clip.AssetPath!, true);
+            case "ffmpeg":
+                if (string.IsNullOrEmpty(_ffmpegPath)) throw new InvalidOperationException("没有配置 ffmpeg 路径");
+                return new FfmpegPipeVideoDecoder(_gpu, clip.AssetPath!, _ffmpegPath);
+        }
+        if (_gpu.HasHardwareDecoder)
+        {
+            try { return new MfVideoDecoder(_gpu, clip.AssetPath!); }
+            catch (Exception ex)
+            {
+                LastError = "MF 硬解打开失败，尝试 MF 软解: " + ex.Message;
+                try { return new MfVideoDecoder(_gpu, clip.AssetPath!, true); }
+                catch (Exception ex2)
+                {
+                    LastError = "MF 软解打开失败，尝试 FFmpeg fallback: " + ex2.Message;
+                    if (string.IsNullOrEmpty(_ffmpegPath)) throw;
+                }
+            }
+        }
+        if (string.IsNullOrEmpty(_ffmpegPath)) throw new InvalidOperationException("没有可用的硬解，也没有配置 ffmpeg fallback");
+        return new FfmpegPipeVideoDecoder(_gpu, clip.AssetPath!, _ffmpegPath);
+    }
+
+    private void TickAt(long nowUs)
+    {
+        long halfFrameUs = (long)(_snapshot.SequenceFrameDurationUs / 2.0);
+        if (halfFrameUs <= 0) halfFrameUs = 16_667;
+        List<SchedulerLayerInput> inputs;
+        long baseSessionUs = _snapshot.FromUs;
+        lock (_gate)
+        {
+            inputs = new List<SchedulerLayerInput>(_layers.Count);
+            foreach (var l in _layers)
+            {
+                var stamps = new FrameStamp[l.Frames.Count];
+                for (int i = 0; i < stamps.Length; i++)
+                    stamps[i] = new FrameStamp(l.Frames[i].SessionPtsUs, l.Frames[i].DurationUs > 0 ? l.Frames[i].DurationUs : l.FrameDurUs);
+                inputs.Add(new SchedulerLayerInput { LayerKey = l.Key, Queue = stamps, HalfFrameUs = halfFrameUs });
+            }
+        }
+        if (inputs.Count == 0) return;
+        SchedulerTick tick = _scheduler.Tick(nowUs, inputs);
+        double seekMs = -1;
+        lock (_gate)
+        {
+            foreach (var r in tick.Layers)
+            {
+                var layer = _layers.FirstOrDefault(l => l.Key == r.LayerKey);
+                if (layer is null) continue;
+                VideoFrame? candidate = null;
+                int consume = Math.Min(r.ConsumeCount, layer.Frames.Count);
+                for (int i = 0; i < consume; i++)
+                {
+                    var f = layer.Frames[0];
+                    layer.Frames.RemoveAt(0);
+                    if (r.HasCandidate && i == r.CandidateIndex) candidate = f;
+                    else f.Dispose();
+                }
+                if (r.HasCandidate && candidate != null)
+                {
+                    if (r.FrameChanged)
+                    {
+                        layer.Shown?.Dispose();
+                        layer.Shown = candidate;
+                        Interlocked.Increment(ref _presented);
+                        long nowTicks = Stopwatch.GetTimestamp();
+                        if (_lastPresentedTicks != 0)
+                        {
+                            long gapUs = (nowTicks - _lastPresentedTicks) * 1_000_000 / Stopwatch.Frequency;
+                            Interlocked.Increment(ref _gapCount);
+                            long prevMax;
+                            while (gapUs > (prevMax = Interlocked.Read(ref _maxGapUs)) &&
+                                   Interlocked.CompareExchange(ref _maxGapUs, gapUs, prevMax) != prevMax) { }
+                            long frameDurUs = layer.FrameDurUs > 0 ? layer.FrameDurUs : 16667;
+                            if (gapUs * 2 > frameDurUs * 3)
+                            {
+                                Interlocked.Increment(ref _stallCount);
+                                Interlocked.Add(ref _stallTotalUs, gapUs - frameDurUs);
+                            }
+                        }
+                        _lastPresentedTicks = nowTicks;
+                        double lagMs = (nowUs - candidate.SessionPtsUs) / 1000.0;
+                        _presentLagMs.Add(lagMs);
+                        if (!_firstFrameReported)
+                        {
+                            _firstFrameReported = true;
+                            FirstFrameMs = (Stopwatch.GetTimestamp() - _playStartTicks) * 1000.0 / Stopwatch.Frequency;
+                        }
+                        if (_seekLatencyPending)
+                        {
+                            _seekLatencyPending = false;
+                            seekMs = (Stopwatch.GetTimestamp() - _seekStartTicks) * 1000.0 / Stopwatch.Frequency;
+                            _seekLatencyMs.Add(seekMs);
+                        }
+                    }
+                    else candidate.Dispose();
+                }
+                Interlocked.Add(ref _droppedPolicy, r.DroppedCount);
+                Interlocked.Add(ref _superseded, r.SupersededCount);
+            }
+        }
+        // 迟到段数（与 PlaybackScheduler.LateTotal 定义一致：每个图层连续无候选的一段计 1）。
+        // 正常播放时两帧之间“保持上一画面”的等待也属于一段，它不代表卡顿；真正的卡顿看帧间隔（bench 里测）。
+        Interlocked.Add(ref _lateTotal, tick.Layers.Count(r => r.Late && r.LateStreak == 1));
+        if (seekMs >= 0) SeekPresented?.Invoke(seekMs);
+    }
+
+    // ---------------- dispose ----------------
+
+    public void Dispose()
+    {
+        if (_dispose) return;
+        _dispose = true;
+        try { _wakeDecode.Set(); } catch { }
+        try { if (Thread.CurrentThread != _tickThread) _tickThread.Join(1500); } catch { }
+        try { if (Thread.CurrentThread != _decodeThread) _decodeThread.Join(2000); } catch { }
+        lock (_codecGate)
+        {
+            lock (_gate)
+            {
+                foreach (var l in _layers)
+                {
+                    foreach (var f in l.Frames) f.Dispose();
+                    l.Frames.Clear();
+                    l.Shown?.Dispose();
+                    l.Shown = null;
+                    l.Decoder?.Dispose();
+                    l.Decoder = null;
+                }
+                _layers.Clear();
+            }
+        }
+        _wakeDecode.Dispose();
+    }
+}

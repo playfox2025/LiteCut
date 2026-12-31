@@ -7,6 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>LiteCut</AssemblyName>
     <RootNamespace>LiteCut.App</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>

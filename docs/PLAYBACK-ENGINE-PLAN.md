@@ -389,3 +389,16 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
 - 新增 	ests\LiteCut.Tests\PlaybackEngineTests.cs 9 例并注册进 	ests\LiteCut.Tests\Program.cs；旧用例一例未改。
 - 构建 dotnet build LiteCut.slnx -c Release：0 警告 0 错误；全量测试 dotnet run --project tests\LiteCut.Tests -c Release：127/127 通过（原 118 + 新 9），用时 5.4 s。
 - 结论：进入 M2（MfVideoDecoder 硬/软、FfmpegPipeVideoDecoder PTS 版、纹理池、PlaybackSession、	ools\PlaybackBench）。
+
+## 18. M2 验证结果（2026-12-31）
+
+证据：`.out\evidence\playback-engine\m2.md` + `m2\m2-bench.jsonl`（23 行原始基准）；代码：`src\LiteCut.App\Playback\Engine\`（GpuDevice / VideoFrame / IVideoDecoder / MfVideoDecoder 硬+软 / FfmpegPipeVideoDecoder / PlaybackSession，16 处边界修复见 git 记录）与 `tools\PlaybackBench`。
+
+**逐条对照出口**
+
+- 4K60 H.264（Nanatsukaze 60 s，`mf-hw`）：decoded 3600 / presented 3600 / droppedPolicy 0 / superseded 0 / stallCount 0 / maxGap 20.4 ms；firstFrame 108.8 ms，bufferReady 102.0 ms；lag p50 −6.3 ms（QPC 时钟，抖动 ±0.4 ms）。**稳态丢帧通过。**
+- 2580×1080@60 HEVC（Replay 60 s，`mf-hw`）：decoded 3600 / presented 3599 / droppedPolicy 0 / superseded 1；stallCount 1，stallTotal 17.1 ms，maxGap 33.7 ms；firstFrame 213.6 ms。**稳态丢帧通过。**
+- 资源（100 次随机 seek，`mf-hw`，目标 ∈ [0,29] s）：资源采样 `0|504|57.6 → 1|734|495.5 → 10|736|500.2 → 40|742|504.9 → 60|728|507.6 → 100|720|505.0`（序号|句柄|私有 MB）。第一次 seek 后一次性预热到位，其后持平并略降；另跑 200 次落点相同（726 / 506.6 MB）。**不构成随 seek 次数增长的泄漏。** 4K60 硬解常驻内存基线约 500 MB（NV12 纹理数组 14 切片等），按计划「停播超时释放会话」回收。
+- 回退链：`mf-hw` → `mf-sw`（4K60 63.1 fps，1.05× 实时，余量小）→ `ffmpeg-pipe`（4K 直出 15.5 fps = 0.26×，只能兜底；720p 25 fps 源 191.5 fps / 7.66× 流畅，PTS 从 `showinfo` 解析并验证 `-ss` 后从 0 计）。`c0135` 4K25 硬解 94.9 fps（3.8×）。
+- **seek ≤200 ms：未通过。** nana 4K60 H.264（IDR 每 5 s）：p50 ≈ 0.86–0.94 s，p95 ≈ 1.57–2.02 s，max 1.66–2.39 s，min 74 ms（目标靠近关键帧）；100/200/20 次三组均完成（3 s 超时阈值，仅首跑 100 次有 2 次超时）。分解（`nana-seek20-diag`）：Flush 3–12 ms、SetCurrentPosition 1–3 ms，**其余全是「从关键帧丢读解码到目标」**（约 5.3–6 ms/帧，与解码吞吐 181 fps 吻合；平均 150 帧 → 0.86 s）。这是源 GOP 长度 × 解码吞吐的物理下限，不是 API 用法问题。
+- 结论：**M2 主体通过（解码/会话调度/回退/资源），seek 精确帧延迟一项不达标**；不把 A5 记作通过。对策在 M3 接通呈现后做：两段式定位（先秒出关键帧预览 ≤200 ms，再替换准确帧）+ 连续 scrub 不 Flush 的向前丢读；A5 口径建议改为「首响应 ≤200 ms 且准确帧落定 ≤ GOP 帧数/解码吞吐 + 约 120 ms」，等真机验收一起定。未因该条停摆：M3 合成器与 App 接入不依赖 seek 延迟口径，先行推进。
