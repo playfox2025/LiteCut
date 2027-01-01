@@ -61,6 +61,7 @@ public partial class MainWindow : Window
     private long _videoPumpSourceUs;
     private long _videoPumpPositionUs;
     private string? _videoPumpPath;
+    private string? _nativeMediaClipId;
     private int _previewGeneration;
     private readonly HashSet<string> _previewLoadedMedia = new();
     private bool _syncingPlayhead;
@@ -130,6 +131,15 @@ public partial class MainWindow : Window
         };
         Loaded += (_, _) =>
         {
+            try
+            {
+                var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+                if (hwnd != IntPtr.Zero) _playback.AttachNative(hwnd);
+            }
+            catch (Exception ex)
+            {
+                App.Log.Warn("native-engine-attach-failed", ("error", ex.Message));
+            }
             UpdateTexts();
             UpdateDirty();
             UpdateBin();
@@ -590,7 +600,8 @@ public partial class MainWindow : Window
             RequestPreview(Timeline.PlayheadUs);
         };
         Timeline.PlayheadUs = _project.Timeline.PlayheadUs;
-        _playback.Configure(_project, _ffmpegPath);
+        _nativeMediaClipId = null;
+        _playback.Configure(_project, _ffmpegPath, App.Prefs, _proxiesDir);
         Timeline.ZoomToFit();
         UpdateTimelineUi();
         UpdatePlayheadText();
@@ -1245,13 +1256,13 @@ public partial class MainWindow : Window
         {
             _previewGeneration++; // 取消暂停态挂起的抽帧
             var plan = SequenceComposition.BuildAudioMix(_session.Document, Timeline.PlayheadUs);
-            App.Log.Info("playback-start", ("fromUs", Timeline.PlayheadUs), ("audio", plan is null ? "none" : "mix"), ("started", _playback.AudioStarted), ("error", _playback.AudioError ?? ""));
+            App.Log.Info("playback-start", ("fromUs", Timeline.PlayheadUs), ("audio", plan is null ? "none" : "mix"), ("started", _playback.AudioStarted), ("error", _playback.AudioError ?? ""), ("native", _playback.UseNativePreview), ("nativeErr", _playback.NativeError));
             if (!string.IsNullOrEmpty(_playback.AudioError))
                 StatusText.Text = Loc["preview.audioError"];
         }
         else
         {
-            App.Log.Info("playback-stop", ("atUs", Timeline.PlayheadUs), ("audioError", _playback.AudioError ?? ""), ("peak", Math.Round(_playback.AudioPeak, 4)), ("audioPosUs", _playback.AudioPositionUs), ("audioErr", _playback.AudioLastError.Length > 300 ? _playback.AudioLastError[^300..].Replace("\n", " | ") : _playback.AudioLastError.Replace("\n", " | ")));
+            App.Log.Info("playback-stop", ("atUs", Timeline.PlayheadUs), ("audioError", _playback.AudioError ?? ""), ("peak", Math.Round(_playback.AudioPeak, 4)), ("audioPosUs", _playback.AudioPositionUs), ("audioErr", _playback.AudioLastError.Length > 300 ? _playback.AudioLastError[^300..].Replace("\n", " | ") : _playback.AudioLastError.Replace("\n", " | ")), ("native", _playback.NativeSummary));
         }
     }
 
@@ -1306,6 +1317,7 @@ public partial class MainWindow : Window
         if (_session is null) return;
         var document = _session.Document;
         var generation = ++_previewGeneration;
+        ClearNativeMedia();
         if (document.Tracks.All(t => t.Clips.Count == 0))
         {
             ShowBlack(Loc["preview.noSequence"]);
@@ -1445,6 +1457,24 @@ public partial class MainWindow : Window
             }
             video ??= layer;
         }
+        // M3：原生引擎（MF 解码 + D3D11 合成）接管画面时，Surface 上挂的是 D3DImage；
+        // 旧 FFmpeg 帧泵不再启动。原生尚未出第一帧时保持上一张静帧。
+        if (_playback.UseNativePreview)
+        {
+            var nativeClip = _playback.NativeClipId;
+            var nativeImage = _playback.NativeImage;
+            if (nativeClip is not null && nativeImage is not null && layers.Any(l => l.Clip.Id == nativeClip))
+            {
+                if (_nativeMediaClipId is not null && _nativeMediaClipId != nativeClip) ClearNativeMedia();
+                PreviewSurface.SetMedia(nativeClip, nativeImage);
+                _previewLoadedMedia.Remove(nativeClip);
+                _nativeMediaClipId = nativeClip;
+                PreviewHint.Visibility = Visibility.Collapsed;
+                return;
+            }
+            if (_nativeMediaClipId is not null && layers.All(l => l.Clip.Id != _nativeMediaClipId)) ClearNativeMedia();
+            return;
+        }
         if (video is null)
         {
             StopPlaybackVideo();
@@ -1515,6 +1545,7 @@ public partial class MainWindow : Window
     private void ShowBlack(string hint)
     {
         _previewLoadedMedia.Clear();
+        _nativeMediaClipId = null;
         PreviewSurface.ClearMedia();
         PreviewHint.Text = hint;
         PreviewHint.Visibility = Visibility.Visible;
@@ -1524,8 +1555,19 @@ public partial class MainWindow : Window
     {
         // 时间轴空隙就是纯黑（v0.2 UI-3）：不显示任何文字提示。
         _previewLoadedMedia.Clear();
+        _nativeMediaClipId = null;
         PreviewSurface.ClearMedia();
         PreviewHint.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>把原生引擎挂上去的 D3DImage 从 Surface 摘掉（回到暂停态静帧前调用）。</summary>
+    private void ClearNativeMedia()
+    {
+        if (_nativeMediaClipId is null) return;
+        var id = _nativeMediaClipId;
+        _nativeMediaClipId = null;
+        _previewLoadedMedia.Remove(id);
+        PreviewSurface.SetMedia(id, null);
     }
 
     private void UpdatePlayheadText()

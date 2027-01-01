@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using LiteCut.App.I18n;
@@ -18,7 +19,7 @@ public sealed class PreviewSurface : FrameworkElement
 {
     private EditSession? _session;
     private long _timeUs;
-    private readonly Dictionary<string, BitmapSource> _media = new();
+    private readonly Dictionary<string, ImageSource> _media = new();
 
     private enum DragKind
     {
@@ -83,12 +84,29 @@ public sealed class PreviewSurface : FrameworkElement
         }
     }
 
-    /// <summary>素材帧到达（视频帧/图片缩略缓存）。按 clip id 存放。</summary>
-    public void SetMedia(string clipId, BitmapSource? frame)
+    /// <summary>素材帧到达（视频帧/图片缩略缓存/原生引擎的 D3DImage）。按 clip id 存放。</summary>
+    public void SetMedia(string clipId, ImageSource? frame)
     {
         if (frame is null) _media.Remove(clipId);
         else _media[clipId] = frame;
         InvalidateVisual();
+    }
+
+    /// <summary>取图像的像素尺寸（位图源或 D3DImage）。</summary>
+    public static bool TryMediaSize(ImageSource? image, out int width, out int height)
+    {
+        switch (image)
+        {
+            case BitmapSource b:
+                width = b.PixelWidth; height = b.PixelHeight;
+                return width > 0 && height > 0;
+            case D3DImage d:
+                width = d.PixelWidth; height = d.PixelHeight;
+                return width > 0 && height > 0;
+            default:
+                width = height = 0;
+                return false;
+        }
     }
 
     public void ClearMedia()
@@ -130,7 +148,7 @@ public sealed class PreviewSurface : FrameworkElement
         }
 
         if (clip.Kind == ClipKind.Audio) return false;
-        if (!_media.TryGetValue(clip.Id, out var bmp) || bmp.PixelWidth <= 0 || bmp.PixelHeight <= 0)
+        if (!_media.TryGetValue(clip.Id, out var img) || !TryMediaSize(img, out var mediaW, out var mediaH))
         {
             // 视频帧还没到：用素材比例兜底做命中与手柄（画面到达后同一位置）。
             var asset = _session?.Document.Assets.FirstOrDefault(a => a.Id == clip.AssetId);
@@ -139,7 +157,7 @@ public sealed class PreviewSurface : FrameworkElement
         }
         else
         {
-            bounds = LayerGeometry.Fit(seqW, seqH, bmp.PixelWidth, bmp.PixelHeight);
+            bounds = LayerGeometry.Fit(seqW, seqH, mediaW, mediaH);
         }
 
         matrix = LayerGeometry.LayerMatrix(bounds, clip.Transform ?? TransformState.Center((int)seqW, (int)seqH), seqW, seqH);
@@ -187,14 +205,13 @@ public sealed class PreviewSurface : FrameworkElement
                 dc.Pop();
                 dc.Pop();
             }
-            else if (_media.TryGetValue(clip.Id, out var bmp))
+            else if (_media.TryGetValue(clip.Id, out var img) && TryMediaSize(img, out var mediaW, out var mediaH))
             {
-                if (bmp.PixelWidth <= 0 || bmp.PixelHeight <= 0) continue;
-                var bounds = LayerGeometry.Fit(seq.Width, seq.Height, bmp.PixelWidth, bmp.PixelHeight);
+                var bounds = LayerGeometry.Fit(seq.Width, seq.Height, mediaW, mediaH);
                 var m = LayerGeometry.LayerMatrix(bounds, t, seq.Width, seq.Height);
                 dc.PushOpacity(op);
                 dc.PushTransform(new MatrixTransform(m));
-                dc.DrawImage(bmp, bounds);
+                dc.DrawImage(img, bounds);
                 dc.Pop();
                 dc.Pop();
             }

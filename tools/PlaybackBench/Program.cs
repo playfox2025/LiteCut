@@ -17,7 +17,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        string? file = null, mode = "decode", decoder = "auto", outPath = null, label = null, ffmpeg = null;
+        string? file = null, mode = "decode", decoder = "auto", outPath = null, label = null, ffmpeg = null, tracePath = null, contentDir = null;
         bool forceFfmpeg = false;
         int frames = 200;
         double seconds = 20;
@@ -33,6 +33,8 @@ internal static class Program
                 case "--seconds": seconds = double.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--seeks": seekCount = int.Parse(args[++i]); break;
                 case "--out": outPath = args[++i]; break;
+                case "--trace": tracePath = args[++i]; break;
+                case "--content-dir": contentDir = args[++i]; break;
                 case "--label": label = args[++i]; break;
                 case "--ffmpeg": ffmpeg = args[++i]; break;
                 case "--force-ffmpeg": forceFfmpeg = true; break;
@@ -82,9 +84,11 @@ internal static class Program
             result["gpu"] = gpu.AdapterName;
             result["hwDecoder"] = gpu.HasHardwareDecoder;
 
-            if (mode == "decode") RunDecode(gpu, file, ffmpeg, decoder, frames, result, probe.Fps);
+            if (mode == "grabprobe") GrabProbe.Run(gpu, file, ffmpeg, decoder, frames, result);
+            else if (mode == "content") ContentCheck.Run(gpu, file, ffmpeg, decoder, contentDir ?? Path.Combine(".", "content"), frames, 12, result);
+            else if (mode == "decode") RunDecode(gpu, file, ffmpeg, decoder, frames, result, probe.Fps);
             else if (mode == "seek") RunSeek(gpu, file, ffmpeg, probe, fn, fd, seconds, decoder, seekCount, result);
-            else RunSession(gpu, file, ffmpeg, probe, fn, fd, seconds, decoder, result);
+            else RunSession(gpu, file, ffmpeg, probe, fn, fd, seconds, decoder, result, tracePath);
         }
         catch (Exception ex)
         {
@@ -213,11 +217,21 @@ internal static class Program
         return snap;
     }
 
-    private static void RunSession(GpuDevice gpu, string file, string ffmpeg, MediaInfo probe, int fn, int fd, double seconds, string decoder, Dictionary<string, object?> r)
+    private static void RunSession(GpuDevice gpu, string file, string ffmpeg, MediaInfo probe, int fn, int fd, double seconds, string decoder, Dictionary<string, object?> r, string? tracePath = null)
     {
         var snap = BuildSnapshot(file, probe, fn, fd, seconds, r);
         var sw = Stopwatch.StartNew();
         using var session = new PlaybackSession(gpu, snap, ffmpeg, queueDepth: 12, prebufferFrames: 8) { DecoderOverride = OverrideOf(decoder) };
+        var trace = tracePath is null ? null : new List<string>(capacity: 4096);
+        if (trace is not null)
+        {
+            trace.Add("wallMs,clockUs,srcPtsUs,sessionPtsUs,sub,arraySize,texture,durUs");
+            session.FramePresented += (clip, frame) =>
+            {
+                double wall = sw.Elapsed.TotalMilliseconds;
+                lock (trace) trace.Add($"{wall.ToString("0.00", CultureInfo.InvariantCulture)},{session.ClockPositionUs},{frame.PtsUs},{frame.SessionPtsUs},{frame.SubresourceIndex},{frame.ArraySize},{frame.Texture.ToInt64()},{frame.DurationUs}");
+            };
+        }
         session.Play();
         double lastPrint = 0;
         while (sw.Elapsed.TotalSeconds < seconds + 60)
@@ -267,6 +281,32 @@ internal static class Program
         }
         double[] dl = session.DecodeLatencyMs;
         if (dl.Length > 0) Percentiles(dl, r, "decode", 2);
+        if (trace is not null)
+        {
+            lock (trace)
+            {
+                try { File.WriteAllLines(tracePath!, trace); } catch (Exception ex) { Console.Error.WriteLine("trace write failed: " + ex.Message); }
+                // 统计分析：PTS 回退次数、相对帧时长的大间隔
+                int regress = 0;
+                double prevPts = double.MinValue;
+                var subs = new Dictionary<uint, int>();
+                var arrays = new HashSet<uint>();
+                for (int i = 1; i < trace.Count; i++)
+                {
+                    var parts = trace[i].Split(',');
+                    double pts = double.Parse(parts[3], CultureInfo.InvariantCulture);
+                    if (pts < prevPts) regress++;
+                    prevPts = pts;
+                    uint sub = uint.Parse(parts[4]), arr = uint.Parse(parts[5]);
+                    subs[sub] = subs.GetValueOrDefault(sub) + 1;
+                    arrays.Add(arr);
+                }
+                r["traceLines"] = trace.Count - 1;
+                r["tracePtsRegressions"] = regress;
+                r["traceArraySizes"] = string.Join("/", arrays.OrderBy(x => x));
+                r["traceDistinctSubresources"] = subs.Count;
+            }
+        }
     }
 
     /// <summary>100 次 seek 压力：每轮等一帧上屏，记录延迟；前后对比进程句柄与内存，看有没有泄漏。</summary>

@@ -45,6 +45,7 @@ public sealed class PlaybackSession : IDisposable
     private volatile bool _dispose;
     private volatile int _stateInt;
     private bool _wantPlaying;
+    private bool _seeking;
     private long _seekGen, _appliedSeekGen;
     private long _seekTargetUs, _bufferTargetUs;
     private long _endSessionUs;
@@ -119,6 +120,18 @@ public sealed class PlaybackSession : IDisposable
 
     /// <summary>Seek() 后第一帧上屏时触发（参数：毫秒）。</summary>
     public event Action<double>? SeekPresented;
+
+    /// <summary>当前最顶层视频图层对应的剪辑（没有可解码的视频图层时为 null）。供引擎决定用原生合成还是走旧路径。</summary>
+    public PlaybackClip? PrimaryClip
+    {
+        get { lock (_gate) return _layers.Count > 0 ? _layers[0].Clip : null; }
+    }
+
+    /// <summary>
+    /// 最顶层图层换上新帧时在 tick 线程同步触发（参数：顶层图层剪辑、当前显示帧）。事件处理器返回前该帧保持有效。
+    /// 不做跨线程投递；UI 更新须由调用者自己安排。
+    /// </summary>
+    public event Action<PlaybackClip, VideoFrame>? FramePresented;
 
     public PlaybackSession(GpuDevice gpu, PlaybackSnapshot snapshot, string? ffmpegPath = null, int queueDepth = 12, int prebufferFrames = 8)
     {
@@ -225,7 +238,7 @@ public sealed class PlaybackSession : IDisposable
                 {
                     if (_dispose) break;
                     bool pendingSeek;
-                    lock (_gate) pendingSeek = _seekGen != _appliedSeekGen || (EngineSessionState)_stateInt == EngineSessionState.Idle;
+                    lock (_gate) pendingSeek = _seekGen != _appliedSeekGen || _seeking || (EngineSessionState)_stateInt == EngineSessionState.Idle;
                     if (pendingSeek) continue;
                     for (int li = 0; li < _layers.Count; li++)
                     {
@@ -268,7 +281,7 @@ public sealed class PlaybackSession : IDisposable
                         f.DurationUs = layer.FrameDurUs;
                         lock (_gate)
                         {
-                            if ((EngineSessionState)_stateInt == EngineSessionState.Idle) { f.Dispose(); continue; }
+                            if ((EngineSessionState)_stateInt == EngineSessionState.Idle || _seeking) { f.Dispose(); continue; }
                             layer.Frames.Add(f);
                             Interlocked.Increment(ref _decoded);
                         }
@@ -388,10 +401,21 @@ public sealed class PlaybackSession : IDisposable
         lock (_gate)
         {
             _appliedSeekGen = _seekGen;
+            _seeking = true;
             target = _seekTargetUs;
             _stateInt = (int)EngineSessionState.Buffering;
             _bufferTargetUs = target;
             _playStartTicks = _seekStartTicks;
+            // 先放掉队列与当前帧持有的解码缓冲：解码线程可能正卡在 ReadSample 等空闲输出缓冲（持 _codecGate），
+            // 若不先释放，下面取 _codecGate 会与它互等 → seek 卡死。
+            foreach (var l in _layers)
+            {
+                foreach (var f in l.Frames) f.Dispose();
+                l.Frames.Clear();
+                l.Shown?.Dispose();
+                l.Shown = null;
+                l.Eos = false;
+            }
         }
         _clock.Pause();
         lock (_codecGate)
@@ -407,6 +431,8 @@ public sealed class PlaybackSession : IDisposable
         }
         _scheduler.Reset();
         _lastPresentedTicks = 0;
+        lock (_gate) _seeking = false;
+        try { _wakeDecode.Set(); } catch { }
     }
 
     /// <summary>按 sessionUs 处可见的剪辑重建/保留各轨图层（调用方持 _codecGate；tick 线程调）。</summary>
@@ -536,6 +562,8 @@ public sealed class PlaybackSession : IDisposable
         if (inputs.Count == 0) return;
         SchedulerTick tick = _scheduler.Tick(nowUs, inputs);
         double seekMs = -1;
+        PlaybackClip? topClip = null;
+        VideoFrame? topFrame = null;
         lock (_gate)
         {
             foreach (var r in tick.Layers)
@@ -557,6 +585,7 @@ public sealed class PlaybackSession : IDisposable
                     {
                         layer.Shown?.Dispose();
                         layer.Shown = candidate;
+                        if (ReferenceEquals(layer, _layers[0])) { topClip = layer.Clip; topFrame = candidate; }
                         Interlocked.Increment(ref _presented);
                         long nowTicks = Stopwatch.GetTimestamp();
                         if (_lastPresentedTicks != 0)
@@ -598,6 +627,11 @@ public sealed class PlaybackSession : IDisposable
         // 正常播放时两帧之间“保持上一画面”的等待也属于一段，它不代表卡顿；真正的卡顿看帧间隔（bench 里测）。
         Interlocked.Add(ref _lateTotal, tick.Layers.Count(r => r.Late && r.LateStreak == 1));
         if (seekMs >= 0) SeekPresented?.Invoke(seekMs);
+        if (topFrame != null && topClip != null)
+        {
+            try { FramePresented?.Invoke(topClip, topFrame); }
+            catch (Exception ex) { LastError = "FramePresented: " + ex.Message; }
+        }
     }
 
     // ---------------- dispose ----------------
@@ -606,6 +640,21 @@ public sealed class PlaybackSession : IDisposable
     {
         if (_dispose) return;
         _dispose = true;
+        // 先放掉队列/当前帧持有的解码缓冲：解码线程可能正卡在 ReadSample 等输出缓冲，不放就 forever 阻塞。
+        try
+        {
+            lock (_gate)
+            {
+                foreach (var l in _layers)
+                {
+                    foreach (var f in l.Frames) f.Dispose();
+                    l.Frames.Clear();
+                    l.Shown?.Dispose();
+                    l.Shown = null;
+                }
+            }
+        }
+        catch { }
         try { _wakeDecode.Set(); } catch { }
         try { if (Thread.CurrentThread != _tickThread) _tickThread.Join(1500); } catch { }
         try { if (Thread.CurrentThread != _decodeThread) _decodeThread.Join(2000); } catch { }

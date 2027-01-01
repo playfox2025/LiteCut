@@ -31,6 +31,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="PlaybackBench" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Alpha_v0.2.1a：内置语言/皮肤各一个文件，随包放在安装目录的 lang\ 与 skins\（用户可直接照着改） -->
     <Content Include="..\LiteCut.Core\I18n\Strings.zh-CN.json" Link="lang\zh-CN.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\LiteCut.Core\I18n\Strings.zh-TC.json" Link="lang\zh-TC.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

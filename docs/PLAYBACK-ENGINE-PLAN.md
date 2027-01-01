@@ -402,3 +402,14 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
 - 回退链：`mf-hw` → `mf-sw`（4K60 63.1 fps，1.05× 实时，余量小）→ `ffmpeg-pipe`（4K 直出 15.5 fps = 0.26×，只能兜底；720p 25 fps 源 191.5 fps / 7.66× 流畅，PTS 从 `showinfo` 解析并验证 `-ss` 后从 0 计）。`c0135` 4K25 硬解 94.9 fps（3.8×）。
 - **seek ≤200 ms：未通过。** nana 4K60 H.264（IDR 每 5 s）：p50 ≈ 0.86–0.94 s，p95 ≈ 1.57–2.02 s，max 1.66–2.39 s，min 74 ms（目标靠近关键帧）；100/200/20 次三组均完成（3 s 超时阈值，仅首跑 100 次有 2 次超时）。分解（`nana-seek20-diag`）：Flush 3–12 ms、SetCurrentPosition 1–3 ms，**其余全是「从关键帧丢读解码到目标」**（约 5.3–6 ms/帧，与解码吞吐 181 fps 吻合；平均 150 帧 → 0.86 s）。这是源 GOP 长度 × 解码吞吐的物理下限，不是 API 用法问题。
 - 结论：**M2 主体通过（解码/会话调度/回退/资源），seek 精确帧延迟一项不达标**；不把 A5 记作通过。对策在 M3 接通呈现后做：两段式定位（先秒出关键帧预览 ≤200 ms，再替换准确帧）+ 连续 scrub 不 Flush 的向前丢读；A5 口径建议改为「首响应 ≤200 ms 且准确帧落定 ≤ GOP 帧数/解码吞吐 + 约 120 ms」，等真机验收一起定。未因该条停摆：M3 合成器与 App 接入不依赖 seek 延迟口径，先行推进。
+
+## 19. M3 验证结果（2027-01-01）
+
+证据：`.out\evidence\playback-engine\m3.md` + `m3\*.csv|txt|png`；真机窗口验证脚本与截屏在 `.tmp\m3-verify\`（不入库）。代码：`D3DImagePresenter.cs`、`GpuCompositor.cs`、`PlaybackController.cs`（AttachNative / StartOrResumeNative / OnEngineFrame / FailNative / NativeSummary）、`PlaybackSession.cs`（PrimaryClip / FramePresented）、`PreviewSurface.cs`（SetMedia 泛化为 ImageSource）、`MainWindow.xaml.cs`（UseNativePreview 接线）、`PlaybackBench`（`--trace` / `content` / `grabprobe` 诊断）。
+
+- **M3 出口逐条**：4K60 H.264（nana 原画 13.15 s，mf-hw）：decoded 802 / presented 785 / dropped 0 / superseded 3；firstFrame 104.4 ms，bufferReady 99.7 ms；trace PTS 严格单调 0→13.2 s；稳态帧间隔中位 16.86 ms，仅起播热身 1 次 63.5 ms 间隔。2580×1080@60 HEVC（replay 原画 13.24 s，mf-hw）：decoded 805 / presented 798 / dropped 0 / superseded 0 / stalls 0 / maxGap 20.7 ms；firstFrame 78.8 ms，bufferReady 73.0 ms。**通过。**
+- **呈现正确性**：屏幕 117 Hz 逐帧采样与 trace 帧 PTS 对齐（中位误差 11 ms，87.8% 帧 <0.1 s；高纹理段匹配分 p50 0.964）。**通过。**
+- **途中找到并修掉的真 bug（用户报告「预览一卡一卡、每 0.5 s 往回抽 0.3 s」的根因）**：`MfVideoDecoder.ReadRaw` 取到 `IMFDXGIBuffer` 后立刻 `Release(sample/buf/dxgiBuf)`，只留纹理指针给 `VideoFrame`；MF 的 DXGI 采样分配器于是把该采样当空闲回收，后续解码复写仍在 12 帧队列里 / 正在显示的纹理切片 → 屏幕上旧帧倒跳。修法：`VideoFrame` 持 `Hold`（IMFDXGIBuffer）+ `HoldSample`（IMFSample）到 `Dispose`；`MfVideoDecoder.ReadRaw` 把两个引用随帧移交。修后暴露的第二坑：持帧后 seek 死锁（解码线程持 `_codecGate` 卡在 `ReadSample` 等空闲采样，tick 线程 `ApplySeek` 等 `_codecGate`）→ `PlaybackSession` 加 `_seeking` 标志，`ApplySeek` 先释放各层队列与 `Shown` 帧再取 `_codecGate`，`Dispose` 先释放队列再 join。修后 `--mode seek --seeks 3` 不再卡死（延迟同 M2 水平，A5 仍未达标）。
+- **未变项**：音频仍为旧 waveOut 喂流（M4 换 WASAPI 主时钟）；暂停/脱机/图片/文字/多轨预览仍走旧 WPF 路径（M5 统一）；A5 seek 延迟口径与两段式定位留待后续（同 §18 结论）。`LITECUT_PLAYBACK_ENGINE=legacy` 旧路径兜底可用；`LITECUT_TRACE_PRESENT=<csv>` 为诊断开关（仅排查用）。
+- **构建/测试**：App Release 0 警告 0 错误；`dotnet run --project tests\LiteCut.Tests\LiteCut.Tests.csproj -c Release --no-build` 127/127 通过。
+- 结论：**M3 通过（单视频层端到端）**；下一步 M4（AudioPipe / WasapiAudioSink / 音频主时钟）。

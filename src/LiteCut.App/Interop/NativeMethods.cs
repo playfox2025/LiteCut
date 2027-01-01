@@ -152,6 +152,9 @@ internal struct D3D11_MAPPED_SUBRESOURCE
 internal struct RECT { public int Left, Top, Right, Bottom; }
 
 [StructLayout(LayoutKind.Sequential)]
+internal struct D3D11_BOX { public uint Left, Top, Front, Right, Bottom, Back; }
+
+[StructLayout(LayoutKind.Sequential)]
 internal struct D3D11_VIDEO_PROCESSOR_CONTENT_DESC
 {
     public uint InputFrameFormat;
@@ -328,6 +331,13 @@ internal static unsafe class D3D11
 
     public static void CopyResource(IntPtr ctx, IntPtr dst, IntPtr src)
         => ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, int>)Com.Vtbl(ctx)[47])(ctx, dst, src);
+
+    // ID3D11DeviceContext::CopySubresourceRegion (absolute slot 46)
+    public static void CopySubresourceRegion(IntPtr ctx, IntPtr dst, uint dstSubresource, uint dstX, uint dstY, uint dstZ, IntPtr src, uint srcSubresource, ref D3D11_BOX box)
+    {
+        fixed (D3D11_BOX* b = &box)
+            ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, uint, uint, uint, IntPtr, uint, D3D11_BOX*, int>)Com.Vtbl(ctx)[46])(ctx, dst, dstSubresource, dstX, dstY, dstZ, src, srcSubresource, b);
+    }
 
     public static void ClearRenderTargetView(IntPtr ctx, IntPtr rtv, float* color)
         => ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, float*, int>)Com.Vtbl(ctx)[50])(ctx, rtv, color);

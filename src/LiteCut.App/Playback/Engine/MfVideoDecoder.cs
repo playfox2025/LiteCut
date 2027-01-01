@@ -122,6 +122,7 @@ public sealed unsafe class MfVideoDecoder : IVideoDecoder
             PlaybackHr.Check(hr, "IMFSourceReader::ReadSample");
             if (sample != IntPtr.Zero)
             {
+                bool handedOff = false;
                 try
                 {
                     if (_software) return ReadSoftwareSample(sample, ts / 10);
@@ -135,7 +136,7 @@ public sealed unsafe class MfVideoDecoder : IVideoDecoder
                             PlaybackHr.Check(Mf.DxgiBufferGetResource(dxgiBuf, Guids.ID3D11Texture2D, out IntPtr tex), "IMFDXGIBuffer::GetResource");
                             uint arr = 1;
                             if (tex != IntPtr.Zero && D3D11.GetDesc(tex, out D3D11_TEXTURE2D_DESC d) == 0) arr = d.ArraySize;
-                            return new VideoFrame(tex)
+                            var vf = new VideoFrame(tex)
                             {
                                 PtsUs = ts / 10,
                                 SubresourceIndex = subIdx,
@@ -143,13 +144,19 @@ public sealed unsafe class MfVideoDecoder : IVideoDecoder
                                 CodedHeight = CodedHeight,
                                 IsBgra = false,
                                 ArraySize = arr,
+                                Hold = dxgiBuf,
+                                HoldSample = sample,
                             };
+                            // 采样与 DXGI 缓冲的引用随帧交给播放队列：直到该帧被展示完/丢弃才释放，
+                            // 避免解码器回收该采样并把仍在队列/正在显示的纹理切片复写掉（画面倒跳）。
+                            handedOff = true;
+                            return vf;
                         }
-                        finally { Com.Release(dxgiBuf); }
+                        finally { if (!handedOff) Com.Release(dxgiBuf); }
                     }
                     finally { Com.Release(buf); }
                 }
-                finally { Com.Release(sample); }
+                finally { if (!handedOff) Com.Release(sample); }
             }
             if ((flags & 0x2) != 0) { _eos = true; return null; }   // MF_SOURCE_READERF_ENDOFSTREAM
         }
