@@ -454,3 +454,10 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
 - 打包：`dist\LiteCut-Alpha_v0.9.3-win-x64-green.zip` 99,498,055 B，SHA256 `7d9dc80d39afda4988139c2aa3f6002908560d547870ef1b8fad1b47b7427720`；`dist\LiteCut-Alpha_v0.9.3-win-x64-setup.exe` 69,746,304 B，SHA256 `05fbc5fb31ac6b56031f16b96aac1526f968d0f9eddb619be15fdb80dadd9cfe`。
 - 实测：冷启动 2212 / 1738 / 1751 ms（`-MeasureOnly` 复测 2183 / 1794 / 1740 ms）→ 最大 > 2 s SPEC，**未达标、待查**（startup-phases：window-ctor ≈ 792–825 ms，show ≈ 1702–1705 ms）；空闲 WorkingSet 205.2 MB / Private 192.0 MB（< 300 MB）。
 - 遗留：A5 seek 落定慢；多图层偶发长缓冲未定位；预热点、后台让路、设备丢失/多显卡/旋转/VFR/10-bit 回退、WriteableBitmap 回退、专用对照用例未做。
+
+## §24 2027-01-01 M6 兼容/回退矩阵（22:18–22:23）
+
+- 素材（`.tmp\m6-compat\`，ffmpeg 8.0.1 生成 testsrc2 片段）：base8.mp4（1280x720@30 H.264 yuv420p + AAC）、rot90.mp4（base8 流拷贝 + displaymatrix 90°）、vfr.mp4（前 3 s 60 fps + 后 3 s 15 fps）、tenbit.mp4（HEVC Main 10 yuv420p10le 640x360@30，5 s）、base.mkv（H.264 进 MKV）。
+- 命令：`PlaybackBench.exe --file <clip> --mode session --seconds 4 --out .out\evidence\playback-engine\m6\compat\<name>.jsonl --label <name>`；回退用例加 `--decoder mf-sw|ffmpeg`。证据：`.out\evidence\playback-engine\m6\compat\README.md` + `*.jsonl`。
+- 结果：base8（mf-hw，首帧 135.7 ms，120/120 呈现，dropped 0）；rot90（mf-hw，coded 仍 1280x720，120/120）；vfr（mf-hw，195 帧/4 s，stallCount=14/maxGapMs=68.4 是 15 fps 段按 30 fps 序列阈值的噪声）；tenbit（mf-hw，输出 NV12 8-bit，119/120，1 次首帧 superseded）；base.mkv（mf-hw 直接打开，未走 ffmpeg）；mf-sw（首帧 123.7 ms，90/90）；ffmpeg-pipe（首帧 409.1 ms，90/90）。
+- 结论：VFR 按真实 PTS 选帧（195 帧/4 s）；MKV 在本机 Win11 上 MF 可直开；10-bit 非 HDR HEVC 被 MF 降成 NV12 8-bit 播放（**HDR 色调映射未做，日志无告警 → 已知限制**）；**旋转元数据未检测/未应用 → 预览方向错误，M6 遗留（MediaProbe 有 RotateRx 但未接线，MediaInfo 无 Rotation 字段，MfVideoDecoder 不读 MF_MT_VIDEO_ROTATION）**；mf-sw 与 ffmpeg-pipe 回退可用。
