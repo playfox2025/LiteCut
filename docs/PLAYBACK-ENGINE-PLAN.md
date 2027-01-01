@@ -558,3 +558,10 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
   - `startup-phases`：paths+log 36–41 ms、prefs 到 108（≈70 ms）、i18n→134（≈26）、skins→155（≈21）、theme→161（≈6）、window-ctor→762（≈600）、show→1509（≈747）。
   - 构造内插桩细分：`InitializeComponent` ≈500–550 ms（占 ctor ≈90%）；UpdateSourceCombo+BuildTextAlignCombo ≈20–23；NewDocument ≈2–3；BindSession ≈20–26；ctor 合计 544–598 ms。`window-loaded` 在 ctor 后 ≈400 ms 触发（Show 期间），Show 返回前又 ≈400 ms。
   - 结论：完整版 ≤1 s 要砍 ~0.5–0.7 s，主战场是 MainWindow 的 `InitializeComponent`（≈0.5 s）与 Show/首次布局渲染（≈0.8 s）；进程启动→ctor 前已 ≈0.23 s，**精简版 ≤200 ms 在现有 WPF 主窗形态下不可行**，需另立轻量入口/原生壳形态（待用户定口径与范围）。（插桩代码已还原，工作区干净。）
+- **用户已确认口径（2027-01-02 01:02 ask_user_question）**：① 计时终点 = **可交互（能立即点击）**；② **冷热启动同一指标都必须达标**（Lite ≤200 ms、Full ≤1 s）；③ 精简版 = **轻量剪辑：保留核心剪辑功能**。
+- **框架下界实测（2027-01-02 01:03–01:08，`dotnet new wpf/winforms` 空模板 + self-contained + `PublishReadyToRun=true`，脚本同上；lab 在 `.tmp\startup-lab\`）**：
+  - 空 **WPF** 窗口（WpfLab，无任何业务代码/资源）：进程→可见 **1011 / 925 / 853 ms**。
+  - 空 **WinForms** 窗口（WfLab）：**573 / 210 / 232 ms**（第 1 次 573 为冷/首次，后两次 210–232）。
+  - 本应用强制 `LITECUT_STARTUP_SHELL=1`（保留全部启动准备工作 + 一个空 WPF `Window` 代替 MainWindow）：**1032 / 950 / 883 ms**（phases 例：theme=168 → show=930）——与空 WPF 模板同量级。
+  - 只给应用本体开 ReadyToRun（`.tmp\publish-r2r`）：**1765 / 1454 / 1462 ms** vs 发布基线 1875 / 1368 / 1412 ms，无显著变化；框架程序集大小与 runtime pack 相同（已自带 R2R 镜像）。
+  - **结论**：WPF 本身的空窗启动就 ≈0.85–1.0 s（冷启动更慢）→ 完整版「冷/热都可交互 ≤1 s」在 WPF 上几乎不可能；精简版「冷/热 ≤200 ms」在 WPF 下完全不可能，.NET WinForms 也仅为热启动 210–232 ms、冷 573 ms，**达不到 200 ms（冷）**。要继续满足 200 ms/1 s，只有改技术栈（如精简版做原生 Win32/其它无框架壳；完整版也需放弃 WPF 或放宽指标）或放宽指标。待用户决策：放宽阈值 / 换原生技术栈（需 C++ 工具链，本机未见 MSVC/vswhere）/ 重新定义指标。
