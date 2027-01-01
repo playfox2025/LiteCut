@@ -479,3 +479,16 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
 - 实测（`verify-nana-native.ps1` + `LITECUT_PRESENT=wbm`）：m6-wbm-nana（4K nana，5 s）：native-presenter-forced → native-engine-attached present=WriteableBitmap；playback-stop … presented=310 sceneBlits=310 presented9=310 err=""；during.png 预览正常显示动漫画面。m6-wbm-multi（4 图层场景）：presented 443 / sceneBlits 329 / sceneLayers 1316、underrun 0、err=""；during.png 与 D3DImage 多图层画面一致（旋转内层视频 + 图片 + 文字 + 透明度）。
 - 构建 0 警告 0 错误；测试 127/127。
 - 未验证：锁屏/RDP 实际前缓冲不可用场景（只能按 WPF 事件语义实现，未在真机触发）；D3D11 设备丢失重建（ResetDevice）未做；软呈现性能未测（计划只要求回退可用）。
+## §27 2027-01-01 M6 预热点（预热会话）+ 热起播 + 逐帧步进修复（23:01–23:15）
+
+- 目标（§3.4）：停播/播放头变化/打开工程后，防抖 150 ms 为播放头预建原生会话（解码器 + 12 帧预卷 + 音频预缓冲 + 目标帧场景呈现），但不启动时钟；按 Play 命中「暂停且同位置」→ 直接启动时钟（热起播 ≤150 ms）。
+- 代码：`PlaybackController.StartOrResumeNative(fromUs, endUs, autoPlay=true)`；新增 `Prepare(long fromUs)`（已在目标位置/缓冲中不打断；暂停态且位置不同 → 同会话 `existing.Seek`；否则以 autoPlay=false 启动后 `eng.Seek(0)` 让会话缓冲并出暂停画面）；`PlaybackController` 在 Buffering 时按下播放改为判定 `_snapshot.FromUs + existing.RequestedTargetUs`（本次追的 seek 目标）与按下的位置一致 → `existing.Play()` 接上意图，不再重建冷缓冲（此前会新建 AudioPipe/引擎再等 1.1 s）。`PlaybackSession` 新增 `RequestedTargetUs`（锁内读 `_seekTargetUs`）。`PlaybackSession.Step`：暂停/预热点后清 `_lastPresentedTicks`（不再把暂停间隔、seek 等待算进 `stalls/maxGapMs`）。
+- `MainWindow`：`_preheatTimer`（DispatcherTimer 150 ms，`Tick → OnPreheatTimerTick → _playback.Prepare(Timeline.PlayheadUs)`）；触发点 `QueuePreheat()`：打开工程、`OnSessionChanged`（非活动时）、`Timeline.PlayheadChanged`（非活动时）、`TogglePlayback` 停播分支；`_session.Changed += OnDocumentChanged`（非活动时 `_playback.Stop()`，快照作废后由后续 QueuePreheat 重建）；`StepFrames` 改用 `FrameRate.UsToFrameRounded`。
+- Bug 修复：逐帧步进卡在第 1 帧 —— `FrameToUs(1)=33333` 截断，`UsToFrame(33333)` 截断回 0（连续 NextFrame 永远 target=33333）。`src\LiteCut.Core\Time\Timecode.cs` 新增 `UsToFrameRounded(long us)`（四舍五入），`CoreTests` 两条断言（33333→1，66666→2）。
+- 验证（App Release 0 警告 0 错误；测试 127/127）：
+  - 预热点冷准备：`m6-preheat-nana3`（4K nana，`.tmp\m3-verify\verify-nana-native.ps1`）：`native-engine-prepare fromUs=0 endUs=30000000 reuse=False` → `ps-seek target=0`；空闲预热点已呈现目标帧（during 前 before 阶段），无时钟启动。
+  - 热起播：`playback-start fromUs=0` 33.598 → `ps-resume clock=0` → `pc-state from=Starting mapped=Playing engine=Playing pos=12300` 33.638 → **40 ms**（含日志开销；先前同轮 42 ms）。`playback-stop atUs=5520426`：`backend=mf-hw clock=wasapi audio=mix underrunFrames=0 decoded=343 presented=333 dropped=0 superseded=0 firstFrameMs=180.7 bufferMs=168.8 stalls=0 maxGapMs=19.6 sceneBlits=333 sceneLayers=333 presented9=333 err=`。
+  - 逐帧步进（纯 UIA Invoke，`.tmp\m3-verify\verify-preheat-scrub-uia.ps1`）：60 次 `NextFrameButton` → 6 次合并 `ps-seek`（33333 / 66666 / 233333 / 533333 / 1100000 / 2000000），预览跟到 2.0 s。
+  - scrub 后按 Play（`m6-preheat-scrub-uia3`）：`playback-start fromUs=2000000` 34.272 → `ps-resume clock=2000000` → `pc-state mapped=Playing` 34.307 → **35 ms**，全程没有 `native-engine-start` 重建；`playback-stop atUs=3450744`：decoded=108 presented=90 dropped=0 superseded=0 underrunFrames=0 stalls=1 maxGapMs=32.1 sceneBlits=90 err=（32 ms 为恢复后时钟基线建立时的一次小间隔）。
+  - `m6-preheat-nana1`（修复统计前）曾报 `stalls=1 maxGapMs=4816.6`（预热点停顿被算作 stall），修复后不再出现。
+- 未做/遗留：**停播 30 s 超时释放预热会话**（§3.4）未实现；预热点「编辑后立即重预热」只靠 `OnDocumentChanged → Stop() → QueuePreheat` 路径；多图层偶发长缓冲仍未定位（本轮 uia2 中 scrubbing 后立即按 Play 曾落回 1.1 s 冷缓冲，已由 Buffering 复用修复覆盖该形态）。

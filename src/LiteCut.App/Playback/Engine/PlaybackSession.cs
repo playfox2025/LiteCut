@@ -127,6 +127,9 @@ public sealed class PlaybackSession : IDisposable
     public double StallTotalMs => Interlocked.Read(ref _stallTotalUs) / 1000.0;
     public double MaxGapMs => Interlocked.Read(ref _maxGapUs) / 1000.0;
     public long ClockPositionUs { get { try { return _clock.PositionUs; } catch { return -1; } } }
+
+    /// <summary>最近一次请求的定位目标（session 时间轴）；Buffering 时调用方据此判断在追的 seek 是否就是当前播放位置。</summary>
+    public long RequestedTargetUs { get { lock (_gate) return _seekTargetUs; } }
     /// <summary>当前驱动走带的时钟类型：qpc（无音频/QPC）或 wasapi（音频主时钟）。</summary>
     public string ClockKind => _clock.Kind;
     public int PendingQueueFrames { get { lock (_gate) return _layers.Sum(l => l.Frames.Count); } }
@@ -366,6 +369,7 @@ public sealed class PlaybackSession : IDisposable
             if (DiagOn) Diag("ps-pause", ("clock", _clock.PositionUs));
             _clock.Pause();
             _stateInt = (int)EngineSessionState.Paused;
+            _lastPresentedTicks = 0; // 暂停/预热点：恢复后的第一帧不把暂停时长算成帧间隔或停顿
             return;
         }
         if (state == EngineSessionState.Paused && want)
@@ -392,6 +396,7 @@ public sealed class PlaybackSession : IDisposable
             {
                 _stateInt = (int)EngineSessionState.Paused;
                 TickAt(target);
+                _lastPresentedTicks = 0;
                 return;
             }
         }

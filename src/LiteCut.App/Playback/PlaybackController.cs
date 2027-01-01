@@ -396,7 +396,7 @@ public sealed class PlaybackController : IDisposable
 
     // ---------------- 原生引擎驱动 ----------------
 
-    private void StartOrResumeNative(long fromUs, long endUs)
+    private void StartOrResumeNative(long fromUs, long endUs, bool autoPlay = true)
     {
         if (_engine is { } existing && _snapshot is not null)
         {
@@ -405,12 +405,16 @@ public sealed class PlaybackController : IDisposable
             bool samePos = Math.Abs(cur - fromUs) < 60_000;
             if (st == EngineSessionState.Paused && samePos)
             {
-                existing.Play();
+                if (autoPlay) existing.Play();
                 return;
             }
-            if (st == EngineSessionState.Buffering && Math.Abs(_nativeRequestedFromUs - fromUs) < 60_000)
+            // 预热点/scrub 后引擎可能还在追上一次 seek（Buffering）：目标就是按下播放的位置时，
+            // 不要重建引擎，直接接上这次 seek 的播放意图（重建只会再付一次冷缓冲）。
+            long inFlightTargetUs = _snapshot.FromUs + existing.RequestedTargetUs;
+            if (st == EngineSessionState.Buffering &&
+                (Math.Abs(_nativeRequestedFromUs - fromUs) < 60_000 || Math.Abs(inFlightTargetUs - fromUs) < 60_000))
             {
-                existing.Play();
+                if (autoPlay) existing.Play();
                 return;
             }
         }
@@ -489,7 +493,47 @@ public sealed class PlaybackController : IDisposable
             ("layers", snap.VideoTracks.Count(t => t.Clips.Any(c => c.IsOnline && !c.IsText && !c.IsImage && !string.IsNullOrEmpty(c.AssetPath)))),
             ("queue", 12), ("prebuffer", 8), ("clock", eng.ClockKind),
             ("audio", pipe is null ? "none" : pipe.IsSilence ? "silence" : "mix"));
-        eng.Play();
+        if (autoPlay) eng.Play();
+        else eng.Seek(0); // M6 预热点：不启动时钟，先让会话缓冲到目标帧并呈现暂停画面；按 Play 时热启动
+    }
+
+    /// <summary>
+    /// M6 预热点：停在某位置时预建原生会话（解码器 + 队列 + 音频预缓冲 + 目标帧场景），但不启动时钟。
+    /// 已有暂停会话只做同会话 seek；缓冲中不打断。按 Play 时命中「暂停且同位置」分支直接启动时钟。
+    /// </summary>
+    public void Prepare(long fromUs)
+    {
+        if (_document is null || !_nativeRequested || _nativeFailed) return;
+        if (_gpu is null || _presenter is null || _compositor is null) return;
+        if (IsActive) return;
+        var end = _document.Tracks.SelectMany(t => t.Clips).Select(c => c.End).DefaultIfEmpty(0).Max();
+        if (end <= 0) return;
+        if (fromUs < 0) fromUs = 0;
+        if (fromUs >= end) return;
+        _endUs = end;
+        if (_engine is { } existing && _snapshot is not null)
+        {
+            var st = existing.State;
+            if (st == EngineSessionState.Buffering) return; // 正在缓冲/定位，别打断
+            if (st is EngineSessionState.Paused or EngineSessionState.Playing)
+            {
+                long cur = _snapshot.FromUs + Math.Max(0, existing.ClockPositionUs);
+                if (Math.Abs(cur - fromUs) < 60_000) return; // 已在目标位置
+                try { existing.Seek(fromUs - _snapshot.FromUs); } catch { }
+                LiteCut.App.App.Log.Info("native-engine-prepare", ("fromUs", fromUs), ("reuse", true));
+                return;
+            }
+        }
+        try
+        {
+            StartOrResumeNative(fromUs, end, autoPlay: false);
+            LiteCut.App.App.Log.Info("native-engine-prepare", ("fromUs", fromUs), ("endUs", end), ("reuse", false));
+        }
+        catch (Exception ex)
+        {
+            LiteCut.App.App.Log.Warn("native-prepare-failed", ("error", ex.Message));
+            DisposeEngine();
+        }
     }
 
     /// <summary>在会话 tick 线程同步调用：此刻帧有效。把顶层帧合成到 D3DImage 输出纹理。</summary>

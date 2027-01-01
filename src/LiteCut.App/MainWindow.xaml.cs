@@ -53,6 +53,7 @@ public partial class MainWindow : Window
     private EditSession _session = null!;
     private readonly FrameService _frames;
     private readonly PlaybackController _playback = new();
+    private readonly System.Windows.Threading.DispatcherTimer _preheatTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
     private string _ffmpegPath = "";
     private PlaybackVideoPump? _videoPump;
     private string? _videoPumpClipId;
@@ -97,6 +98,7 @@ public partial class MainWindow : Window
         }
         _playback.PositionChanged += OnPlaybackPosition;
         _playback.StateChanged += OnPlaybackState;
+        _preheatTimer.Tick += OnPreheatTimerTick;
         VolumeSlider.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler(VolumeSlider_DragStarted));
         VolumeSlider.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler(VolumeSlider_DragCompleted));
         VolumeSlider.PreviewMouseWheel += VolumeSlider_PreviewMouseWheel;
@@ -591,6 +593,7 @@ public partial class MainWindow : Window
         _session.Changed += OnSessionChanged;
         _session.SelectionChanged += OnSessionChanged;
         _session.UndoStateChanged += OnSessionChanged;
+        _session.Changed += OnDocumentChanged;
         Timeline.Session = _session;
         PreviewSurface.Session = _session;
         Timeline.PlayheadChanged += (_, _) =>
@@ -599,6 +602,7 @@ public partial class MainWindow : Window
             if (_syncingPlayhead) return;
             if (_playback.IsActive) _playback.Seek(Timeline.PlayheadUs);
             RequestPreview(Timeline.PlayheadUs, allowPausedScene: true);
+            QueuePreheat();
         };
         Timeline.PlayheadUs = _project.Timeline.PlayheadUs;
         _nativeMediaClipId = null;
@@ -608,6 +612,7 @@ public partial class MainWindow : Window
         UpdatePlayheadText();
         UpdateProperties();
         RequestPreview(Timeline.PlayheadUs);
+        QueuePreheat();
         _ = EnsureWaveformsAsync();
         // 换工程/首次打开：丢掉旧工程排队的转码任务，按新工程的素材重新排队（默认原画不起任务）。
         _proxyQueue?.ClearPending();
@@ -620,7 +625,32 @@ public partial class MainWindow : Window
         UpdateTimelineUi();
         UpdatePlayheadText();
         UpdateProperties();
-        if (!_playback.IsActive) RequestPreview(Timeline.PlayheadUs);
+        if (!_playback.IsActive)
+        {
+            RequestPreview(Timeline.PlayheadUs);
+            QueuePreheat();
+        }
+    }
+
+    private void OnDocumentChanged(object? sender, EventArgs e)
+    {
+        // 文档改了：预热/暂停会话的 snapshot 已作废，释放后重新出静帧并重新预热。
+        if (!_playback.IsActive) _playback.Stop();
+    }
+
+    /// <summary>M6 预热点：播放头/文档变化停 150 ms 后，为当前位置预建原生会话（不启动时钟）。</summary>
+    private void QueuePreheat()
+    {
+        _preheatTimer.Stop();
+        if (_session is null || _playback.IsActive || !_playback.NativeRequested) return;
+        _preheatTimer.Start();
+    }
+
+    private void OnPreheatTimerTick(object? sender, EventArgs e)
+    {
+        _preheatTimer.Stop();
+        if (_session is null || _playback.IsActive || _session.Document.Tracks.All(t => t.Clips.Count == 0)) return;
+        _playback.Prepare(Timeline.PlayheadUs);
     }
 
     private void UpdateTimelineUi()
@@ -1277,6 +1307,7 @@ public partial class MainWindow : Window
         else
         {
             App.Log.Info("playback-stop", ("atUs", Timeline.PlayheadUs), ("audioError", _playback.AudioError ?? ""), ("peak", Math.Round(_playback.AudioPeak, 4)), ("audioPosUs", _playback.AudioPositionUs), ("audioErr", _playback.AudioLastError.Length > 300 ? _playback.AudioLastError[^300..].Replace("\n", " | ") : _playback.AudioLastError.Replace("\n", " | ")), ("native", _playback.NativeSummary));
+            QueuePreheat();
         }
     }
 
@@ -1291,7 +1322,8 @@ public partial class MainWindow : Window
         if (_playback.IsActive) _playback.Pause();
         var fps = _session.Document.FrameRate;
         var endFrame = fps.UsToFrame(_session.Document.SequenceEndUs);
-        var targetFrame = Math.Clamp(fps.UsToFrame(Timeline.PlayheadUs) + frames, 0, Math.Max(0, endFrame));
+        // 用四舍五入到最近帧：第 1 帧的微秒是截断值 33333，UsToFrame 会判回第 0 帧 → 步进卡死在第 1 帧。
+        var targetFrame = Math.Clamp(fps.UsToFrameRounded(Timeline.PlayheadUs) + frames, 0, Math.Max(0, endFrame));
         Timeline.PlayheadUs = fps.FrameToUs(targetFrame);
         Timeline.ScrollToPlayhead();
     }

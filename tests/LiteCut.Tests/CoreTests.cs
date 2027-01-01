@@ -23,6 +23,8 @@ public static class CoreTests
             Check.Equal(30L, f30.UsToFrame(1_000_000), "1s=第 30 帧");
             Check.Equal(966_666L, f30.SnapUs(980_000), "吸附到最近帧（29 帧）");
             Check.Equal(1_533_333L, f30.SnapUs(1_520_000), "吸附到最近帧（46 帧）");
+            Check.Equal(1L, f30.UsToFrameRounded(33_333), "截断后的第 1 帧微秒仍算第 1 帧");
+            Check.Equal(2L, f30.UsToFrameRounded(66_666), "截断后的第 2 帧微秒仍算第 2 帧");
 
             var f25 = new FrameRate(25, 1);
             Check.Equal(40_000L, f25.FrameDurationUs, "25fps 单帧");

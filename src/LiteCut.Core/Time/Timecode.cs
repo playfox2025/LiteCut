@@ -20,6 +20,10 @@ public readonly record struct FrameRate(int Num, int Den)
 
     public long UsToFrame(long us) => us <= 0 ? 0 : (long)((decimal)us * Num / (1_000_000m * Den));
 
+    /// <summary>四舍五入到最近帧号：FrameToUs 是截断，UsToFrame 再截断会把 33333µs 判回第 0 帧（逐帧步进会卡在第 1 帧）。</summary>
+    public long UsToFrameRounded(long us) =>
+        us <= 0 ? 0 : (long)Math.Round((double)us * Num / (1_000_000.0 * Den), MidpointRounding.AwayFromZero);
+
     public long SnapUs(long us) => FrameToUs((long)Math.Round((double)us * Num / (1_000_000.0 * Den), MidpointRounding.AwayFromZero));
 
     public long FrameDurationUs => Math.Max(1, (long)Math.Round(1_000_000.0 * Den / Num));
