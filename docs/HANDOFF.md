@@ -1,6 +1,6 @@
 # LiteCut 交接文档（维护与持续更新）
 
-> 更新：2027-01-01（Alpha_v0.9.3 测试版发布后） · 交接给下一个会话。旧版流水账（含 Alpha 各版本详细变更、设计决策与坑）已归档到 [docs/archive/HANDOFF-2026-12-19.md](archive/HANDOFF-2026-12-19.md)；本文只放「现在是什么状态、怎么维护、接下来做什么」。
+> 更新：2027-01-02（见 §7「启动指标 / 两版方向等用户重新决定」交接） · 交接给下一个会话。旧版流水账（含 Alpha 各版本详细变更、设计决策与坑）已归档到 [docs/archive/HANDOFF-2026-12-19.md](archive/HANDOFF-2026-12-19.md)；本文只放「现在是什么状态、怎么维护、接下来做什么」。
 
 > 追加（2027-01-01 23:55）：已发布测试版 **`Alpha_v0.9.4`**（tag/Release），含 Alpha_v0.9.3 之后 5 个提交：旋转元数据、WriteableBitmap 呈现回退、预热会话/热起播、30 s 空闲释放+波形让路、兼容矩阵。构建 0 警告、测试 127/127；冷启动 1829/1445/1514 ms、WS 204.7 MB；见下方 `Alpha_v0.9.4` 条。`Alpha_v0.9.3` 包仍为旧提交 fb4e203。
 
@@ -115,3 +115,40 @@ pwsh -NoProfile -File scripts\make-installer.ps1 -Version Alpha_v0.9.2   # 只�
 3. 跑 `dotnet build LiteCut.slnx -c Release` 与 `dotnet run --project tests\LiteCut.Tests -c Release`，确认仍 0 警告、118/118（跑测试前别启动 LiteCut 实例；不需要联网）。
 4. 等用户新需求/反馈后，按第 3 节流程走：改 → build → 全量测试 → 打包 → 文档 → commit/push（→ Release）。
 5. 需要历史细节（每个 Alpha 版本改了什么、为什么、踩过哪些坑）查归档 `docs\archive\HANDOFF-2026-12-19.md`、`docs\REPORT.md`、`issues.md`。
+
+## 7. 2027-01-02 01:20 交接：启动指标 / 两版方向等用户重新决定（工作已暂停）
+
+> 新会话开工先读本节 + `docs\PLAYBACK-ENGINE-PLAN.md` §32（最新口径与实测数据）。**先等用户定方向，不要直接开工改启动实现。**
+
+**现状**
+- 分支 `exp/gpu-proxy-encode`，HEAD `1c5fd1b`（已推 GitHub）；工作区干净。main 仍在旧位置（Alpha_v0.9.2 时代）。
+- 最新测试版：`Alpha_v0.9.4`（绿色包 / 安装程序 / Release 均已在 GitHub）。其后未发布提交：`c255dea`/`94efcbb`（文档）、`a4963c1`（tick 定时器 CPU -53%）、`778e2f6`（两段式 seek）、`2434cc2`（scrub 节流 + 多图层长缓冲修）、`88f67da` / `35e39c7` / `1c5fd1b`（启动口径与实测文档）。
+- goal「两版启动目标」已 **paused**（用户 2027-01-02 01:17 要求先停下交接，换新会话重新决定）。
+
+**本会话已完成（摘要）**
+- 原生播放引擎 M0–M6：MF 硬解 → D3D11 VideoProcessor → D3D11 场景合成 → D3DImage（失败回退 WriteableBitmap）→ WASAPI 主时钟 + ffmpeg PCM；多图层合成、旋转元数据、预热/热起播/30 s 空闲释放、两段式 seek（关键帧先上屏）、scrub ≤15 fps、tick 高精度定时器；进程内三级回退（MF-hw→MF-sw→FFmpeg；wasapi→QPC；D3DImage→WBM）。测试 127/127。详见 plan §19–§31、`docs\VERIFY.md`、`issues.md`。
+- 证据 `.out\evidence\playback-engine\m3..m6\`；脚本 `.tmp\m3-verify\`。
+
+**用户新口径（2027-01-02 00:50 澄清 + 01:02 ask_user_question 确认）**
+- 两个**独立构建/发行版本**：精简版 **Lite：软件启动 ≤200 ms**；完整版 **Full：软件启动 ≤1 s**。
+- 「启动」= 软件本身启动时间；计时终点 = **可交互（能立即点击）**；**冷/热都按同一指标判定**；精简版范围 = **轻量剪辑，保留核心剪辑功能**；最低线 = 「日常使用基本感觉不出卡顿」。
+- 以前的 A5「跳转 ≤200 ms 首画面」**不是**用户要求（已降级为诊断）。
+
+**实测数据（别重复测）**
+- 本应用发布态（`.tmp\publish\LiteCut.exe`，Alpha_v0.9.4 状态）：进程启动→主窗可见 **1.37–1.88 s**（Show 返回 1.35–1.72 s）；dev 构建 1.45–1.69 s。
+- 启动分解（dev，`startup-phases` + 临时插桩已还原）：paths+log 40 → prefs 108 → i18n 134 → skins 155 → theme 161 → window-ctor 762 → show 1509 ms。**InitializeComponent ≈500–550 ms**（ctor 的 ~90%）；Show 总 ~750–930 ms（Loaded 前后各 ~400 ms）。
+- 框架下界（`.tmp\startup-lab\`，`dotnet new` 模板 + self-contained + R2R）：空 WPF 窗 **853–1011 ms**；空 WinForms 窗 **210–232 ms（后两次）/ 573 ms（首次）**；本 app 强制空壳（`LITECUT_STARTUP_SHELL=1` 实验，代码已还原）**883–1032 ms**；只给 app 单体开 R2R 无显著变化（`.tmp\publish-r2r`）。
+- **结论**：200 ms（冷热都达标）在 .NET/WPF/WinForms 上做不到；1 s 在 WPF 上几乎不可能。要达标必须换原生技术栈重写；或者放宽指标。
+
+**待用户决定（不要替他选）**
+- 我给了四个选项：① 放宽指标继续 WPF 优化（如 Full ≤1.5 s、Lite ≤500 ms）；② 换原生技术栈（C++/Rust Win32；需装 MSVC，本机没有）；③ 只优化现有版本、取消硬指标；④ 先试一轮优化再定。
+- 用户在考虑**将来的手机版**，问「转换底层技术栈对手机端开发的影响」，并说这是重大决策、需要帮助。我给了三条路线分析（留 .NET/WPF；原生 C++/Rust Win32；跨平台 UI 栈 Qt Quick / Avalonia / Flutter / Slint），关键点：现有代码里可跨端的只有 C# `LiteCut.Core`（模型/编辑逻辑/i18n），UI 与播放引擎（WPF / MF / D3D11 / WASAPI）到手机都要重写；200 ms / 1 s 是 Windows 桌面指标。
+- 新会话要问用户：① 手机版形态（完整编辑器 vs 轻量预览/裁剪/导出/分享）；② 先 Android 还是 iOS、时间点；③ 200 ms / 1 s 是硬指标还是可放宽到多少；④ 是否接受双轨（桌面完整版留 WPF + 跨平台新栈做 Lite / 未来主力）。
+
+**可用的工具与文件**
+- 启动测量：仓库根目录运行 `pwsh -File .tmp\m3-verify\measure-startup.ps1 -Exe <exe> -Runs N`（输出 `startup-measure-current.json`；按 `Config\logs\app-YYYYMMDD.log` 解析 startup / startup-phases；不带业务日志的 lab exe 只有 handle/visible）。
+- lab：`.tmp\startup-lab\wf`、`.tmp\startup-lab\wpf`（模板），`wf-pub` / `wpf-pub`（self-contained R2R publish）。
+- 计划与实测记录：`docs\PLAYBACK-ENGINE-PLAN.md` §32；截图/数据 `.out\evidence\playback-engine\`、`.tmp\m3-verify\`。
+- 构建 / 测试：`dotnet build LiteCut.slnx -c Release`（0 警告）；`dotnet run --project tests\LiteCut.Tests\LiteCut.Tests.csproj -c Release`（127/127）。
+- 推代码：`git push` 曾 502 → 用 `pwsh -File .tmp\api-push-head.ps1`（GitHub REST 推 HEAD）。
+- 版本 / 发布 / 留存规矩见本文 §3–§4；本次交接**没有未提交的改动**（`.tmp\` 未跟踪实验文件保留）。
