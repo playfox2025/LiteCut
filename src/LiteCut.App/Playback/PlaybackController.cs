@@ -349,6 +349,17 @@ public sealed class PlaybackController : IDisposable
     public bool HasPausedScene => _engine is not null && _presenter is not null && !_nativeFailed;
 
     /// <summary>
+    /// M6 §3.4：停播超时（30 s 空闲）释放预热会话：解码器、队列、音频预缓冲、波形/时钟一并释放（省内存与显存）；
+    /// 保留 GPU 设备与呈现器，下一次 Play 会在原位置重建原生会话。返回 true 表示确实释放了会话。
+    /// </summary>
+    public bool ReleaseIdle()
+    {
+        if (IsActive || _engine is null) return false;
+        DisposeEngine();
+        return true;
+    }
+
+    /// <summary>
     /// M6 scrub 引擎化：暂停态把会话 seek 到目标位置，由同一套场景合成出静帧（与播放同源）。
     /// 返回 false＝该位置超出当前会话范围或引擎不在，调用方回退旧的逐层静帧路径。
     /// </summary>

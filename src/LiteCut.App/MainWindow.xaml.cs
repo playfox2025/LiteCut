@@ -54,6 +54,10 @@ public partial class MainWindow : Window
     private readonly FrameService _frames;
     private readonly PlaybackController _playback = new();
     private readonly System.Windows.Threading.DispatcherTimer _preheatTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
+    private readonly System.Windows.Threading.DispatcherTimer _preheatIdleTimer = new() { Interval = TimeSpan.FromSeconds(30) };
+    private CancellationTokenSource? _waveformCts;
+    private bool _waveformsRunning;
+    private bool _waveformsDirty;
     private string _ffmpegPath = "";
     private PlaybackVideoPump? _videoPump;
     private string? _videoPumpClipId;
@@ -99,6 +103,7 @@ public partial class MainWindow : Window
         _playback.PositionChanged += OnPlaybackPosition;
         _playback.StateChanged += OnPlaybackState;
         _preheatTimer.Tick += OnPreheatTimerTick;
+        _preheatIdleTimer.Tick += OnPreheatIdleTimerTick;
         VolumeSlider.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler(VolumeSlider_DragStarted));
         VolumeSlider.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler(VolumeSlider_DragCompleted));
         VolumeSlider.PreviewMouseWheel += VolumeSlider_PreviewMouseWheel;
@@ -642,6 +647,7 @@ public partial class MainWindow : Window
     private void QueuePreheat()
     {
         _preheatTimer.Stop();
+        _preheatIdleTimer.Stop();
         if (_session is null || _playback.IsActive || !_playback.NativeRequested) return;
         _preheatTimer.Start();
     }
@@ -651,6 +657,19 @@ public partial class MainWindow : Window
         _preheatTimer.Stop();
         if (_session is null || _playback.IsActive || _session.Document.Tracks.All(t => t.Clips.Count == 0)) return;
         _playback.Prepare(Timeline.PlayheadUs);
+        if (_playback.HasPausedScene) _preheatIdleTimer.Start();
+    }
+
+    /// <summary>M6 §3.4：停播超时（30 s）释放预热会话的解码器/队列/音频预缓冲，省内存与显存；之后预览走旧的逐层静帧。</summary>
+    private void OnPreheatIdleTimerTick(object? sender, EventArgs e)
+    {
+        _preheatIdleTimer.Stop();
+        if (_session is null || _playback.IsActive) return;
+        if (_playback.ReleaseIdle())
+        {
+            App.Log.Info("native-preheat-released", ("afterMs", 30000), ("atUs", Timeline.PlayheadUs));
+            RequestPreview(Timeline.PlayheadUs);
+        }
     }
 
     private void UpdateTimelineUi()
@@ -710,19 +729,57 @@ public partial class MainWindow : Window
     private async Task EnsureWaveformsAsync()
     {
         if (_session is null) return;
-        var dir = Path.Combine(App.Paths.UserDir, "cache", "waveforms");
-        foreach (var asset in _session.Document.Assets.ToList())
+        if (_waveformsRunning) { _waveformsDirty = true; return; }
+        _waveformsRunning = true;
+        try
         {
-            if (!asset.HasAudio || asset.Status != AssetStatus.Online || asset.Kind == AssetKind.Image) continue;
-            try
+            do
             {
-                var peaks = await WaveformCache.LoadOrBuildAsync(_ffmpegPath, asset, dir);
-                if (peaks.Length > 0) Timeline.SetWaveform(asset.Id, peaks);
-            }
-            catch (Exception ex)
-            {
-                App.Log.Warn("waveform-failed", ("asset", asset.Id), ("exception", ex.Message));
-            }
+                _waveformsDirty = false;
+                var dir = Path.Combine(App.Paths.UserDir, "cache", "waveforms");
+                foreach (var asset in _session.Document.Assets.ToList())
+                {
+                    if (!asset.HasAudio || asset.Status != AssetStatus.Online || asset.Kind == AssetKind.Image) continue;
+                    // M6 后台让路：播放期间不启动波形构建；已经在构建的由 StateChanged 取消，停播后再续。
+                    while (_playback.IsActive) await Task.Delay(200);
+                    var done = false;
+                    while (!done)
+                    {
+                        var cts = new CancellationTokenSource();
+                        _waveformCts = cts;
+                        try
+                        {
+                            var peaks = await WaveformCache.LoadOrBuildAsync(_ffmpegPath, asset, dir, cts.Token);
+                            if (cts.IsCancellationRequested || _playback.IsActive) { /* 被播放打断：等停播后重来 */
+                                App.Log.Info("waveform-yielded", ("asset", asset.Id));
+                            }
+                            else
+                            {
+                                if (peaks.Length > 0) Timeline.SetWaveform(asset.Id, peaks);
+                                done = true;
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            if (!cts.IsCancellationRequested)
+                            {
+                                App.Log.Warn("waveform-failed", ("asset", asset.Id), ("exception", ex.Message));
+                                done = true;
+                            }
+                        }
+                        finally
+                        {
+                            if (ReferenceEquals(_waveformCts, cts)) _waveformCts = null;
+                            cts.Dispose();
+                        }
+                        if (!done) while (_playback.IsActive) await Task.Delay(200);
+                    }
+                }
+            } while (_waveformsDirty && _session is not null);
+        }
+        finally
+        {
+            _waveformsRunning = false;
         }
     }
 
@@ -1262,6 +1319,12 @@ public partial class MainWindow : Window
         else StopPlaybackVideo();
         UpdateProxyQueuePause();
         UpdateProxyStatus();
+        if (_playback.IsActive)
+        {
+            // M6 后台让路：播放中挂起波形构建（波形 ffmpeg 让出 CPU/IO），停播后由 Stopped 分支续跑。
+            _preheatIdleTimer.Stop();
+            _waveformCts?.Cancel();
+        }
         if (_playback.State == PlaybackState.Stopped)
         {
             // M6：暂停后原生会话还在时保留最后一张场景合成帧（与播放同源，不闪回逐层静帧）；
@@ -1274,6 +1337,7 @@ public partial class MainWindow : Window
             {
                 RequestPreview(_playback.PositionUs);
             }
+            _ = EnsureWaveformsAsync();
         }
         if (_playback.State == PlaybackState.Ended)
         {
