@@ -2,28 +2,30 @@
 
 > 更新：2027-01-01（Alpha_v0.9.3 测试版发布后） · 交接给下一个会话。旧版流水账（含 Alpha 各版本详细变更、设计决策与坑）已归档到 [docs/archive/HANDOFF-2026-12-19.md](archive/HANDOFF-2026-12-19.md)；本文只放「现在是什么状态、怎么维护、接下来做什么」。
 
-> 追加（2027-01-01 22:36）：M6 旋转元数据支持已实现（MediaProbe 解析 displaymatrix → Asset/PlaybackClip.RotationDeg → MF 路径 SceneCompositor UV 旋转 + 90/270 长宽互换；证据 `.out\evidence\playback-engine\m6.md` 附录、plan §25）；构建 0 警告、测试 127/127、GUI rot90/rot180 对照 ffmpeg autorotate 通过。**未重新打包发版**，已发布 `Alpha_v0.9.3` 包不含此改动。
+> 追加（2027-01-01 23:55）：已发布测试版 **`Alpha_v0.9.4`**（tag/Release），含 Alpha_v0.9.3 之后 5 个提交：旋转元数据、WriteableBitmap 呈现回退、预热会话/热起播、30 s 空闲释放+波形让路、兼容矩阵。构建 0 警告、测试 127/127；冷启动 1829/1445/1514 ms、WS 204.7 MB；见下方 `Alpha_v0.9.4` 条。`Alpha_v0.9.3` 包仍为旧提交 fb4e203。
 
 ## 0. 一句话
 
-LiteCut 是用 C# / .NET 10 / WPF 写的轻量 PR 风格视频剪辑软件（只调用外部 ffmpeg，随包 GPLv3 构建）。**最新是测试版 `Alpha_v0.9.3`（2027-01-01，分支 `exp/gpu-proxy-encode` 播放引擎重做 M0–M6 部分达成，详见 `docs\PLAYBACK-ENGINE-PLAN.md` §19–§23 与 §1 表下的 2027-01-01 条）；上一个测试版 `Alpha_v0.9.2`（2026-12-28）：预览代理体验改造（I-120 / GitHub #2）——预览来源统一为「原画（默认）｜代理预设」、设置页照皮肤/语言即点即用、快捷栏同步、鼠标拖动排序、后台按需单并发生成且播放时让路、跳过无意义转码、代理文件名带规格、失败回退原画；自动化 118/118、真 ffmpeg 端到端与打包实测通过，桌面 GUI 手测未做（等用户验收）**。上一个稳定小修 `v0.9.1-12201505`（I-121 播放画面瞬间缩小）；`v0.9.1` 修 GitHub #3 播放音频截断（I-119）；`v0.9.0` 已真机验收并公开发布。用户定的版本规则：**v1.0.0 等 Android 手机版出来再发**，当前继续 0.x 迭代；**小修复不再升版本号**，沿用原版本号加 `-MMDDHHMM`（月日时分）尾缀，如 `v0.9.1-12201505`，只有功能/较大改动才升 x.y.z；**测试版（试验性功能 / 改底层结构先测）= `Alpha_` + 对应正式版版本号**（本次 `Alpha_v0.9.2`），GitHub Release 标 `prerelease:true`，留存只留最新 3 个测试版（稳定版全留）。Android 是独立工作区 `I:\software\LiteCut-Android`，交给另一个会话（见其 `docs\ANDROID-DEV-PROMPT.md`），不在本仓库。
+LiteCut 是用 C# / .NET 10 / WPF 写的轻量 PR 风格视频剪辑软件（只调用外部 ffmpeg，随包 GPLv3 构建）。**最新是测试版 `Alpha_v0.9.4`（2027-01-01，分支 `exp/gpu-proxy-encode` 播放引擎重做 M0–M6 补全，详见 `docs\PLAYBACK-ENGINE-PLAN.md` §19–§28 与 §1 表下的 `Alpha_v0.9.4` 条）；上一个测试版 `Alpha_v0.9.2`（2026-12-28）：预览代理体验改造（I-120 / GitHub #2）——预览来源统一为「原画（默认）｜代理预设」、设置页照皮肤/语言即点即用、快捷栏同步、鼠标拖动排序、后台按需单并发生成且播放时让路、跳过无意义转码、代理文件名带规格、失败回退原画；自动化 118/118、真 ffmpeg 端到端与打包实测通过，桌面 GUI 手测未做（等用户验收）**。上一个稳定小修 `v0.9.1-12201505`（I-121 播放画面瞬间缩小）；`v0.9.1` 修 GitHub #3 播放音频截断（I-119）；`v0.9.0` 已真机验收并公开发布。用户定的版本规则：**v1.0.0 等 Android 手机版出来再发**，当前继续 0.x 迭代；**小修复不再升版本号**，沿用原版本号加 `-MMDDHHMM`（月日时分）尾缀，如 `v0.9.1-12201505`，只有功能/较大改动才升 x.y.z；**测试版（试验性功能 / 改底层结构先测）= `Alpha_` + 对应正式版版本号**（本次 `Alpha_v0.9.2`），GitHub Release 标 `prerelease:true`，留存只留最新 3 个测试版（稳定版全留）。Android 是独立工作区 `I:\software\LiteCut-Android`，交给另一个会话（见其 `docs\ANDROID-DEV-PROMPT.md`），不在本仓库。
 
 ## 1. 当前状态（截至 2027-01-01 Alpha_v0.9.3 测试版发布后）
 
 | 项 | 值 |
 |---|---|
-| 版本 | `Alpha_v0.9.2`（2026-12-28，测试版；AppInfo.Version / csproj InformationalVersion = `Alpha_v0.9.2`，csproj Version = `0.9.2-alpha`、AssemblyVersion/FileVersion = `0.9.2.0`；make-package.ps1 / make-installer.ps1 / installer.nsi 默认值一致；`scripts\installer.nsi` 必须保持 UTF-8 BOM） |
+| 版本 | `Alpha_v0.9.4`（2027-01-01，测试版；AppInfo.Version / csproj InformationalVersion = `Alpha_v0.9.4`，csproj Version = `0.9.4-alpha`、AssemblyVersion/FileVersion = `0.9.4.0`；make-package.ps1 / make-installer.ps1 / installer.nsi 默认值一致；`scripts\installer.nsi` 必须保持 UTF-8 BOM） |
 | 仓库 | https://github.com/playfox2025/LiteCut （公开） |
 | main | 以 `git log` 为准；Alpha_v0.9.2 提交 `7a8c43e`（完整 7a8c43e9d94a675020a73b1c6b2fe7fd96f81d2d，远端与本地一致），此前 34adec4（Alpha 命名规则）、d8fd3ba（测试版留存）、6634b0b（设计稿）、700d93d（v0.9.1-12201505 交接）；工作区干净 |
-| tag | `Alpha_v0.9.2` → 提交 `7a8c43e`（annotated tag 对象 `fb09c58`，完整 fb09c58e0dbec4654d8d6961db03af9798a24fed；经 REST 创建，本地同名 tag 对象为 dc36614）；旧 tag `v0.9.1-12201505` → 70dfadf（tag 对象 a5acd11）、`v0.9.1` → 1d14e35（15e19cc）、`v0.9.0` → f032c57，勿移动 |
-| Release | 测试版（`prerelease:true`）[Alpha_v0.9.2](https://github.com/playfox2025/LiteCut/releases/tag/Alpha_v0.9.2)，id=501021514；附件 id：green 959072192 / setup 959073954 / SHA256SUMS 959076746；GitHub #2 已回帖（comment 8154162664）；当前测试版 Release 共 1 个（留存上限 3 个） |
-| 产物 | `dist\LiteCut-Alpha_v0.9.2-win-x64-green.zip` 99,445,474 B / 94.8 MB，SHA256 `ae1d28207d0aa04e8d1feccca767daffa503bf4b7b939163a45123d1f8736a05`<br>`dist\LiteCut-Alpha_v0.9.2-win-x64-setup.exe` 69,716,168 B / 66.5 MB，SHA256 `67831a9eff975cd531ffd2bd9ad9e2bcf0de6e3c026e1a4ec0e15790c5b9e2fe`<br>`dist\SHA256SUMS.txt`（322 B，条目与上两行一致） |
-| 质量 | 构建 0 警告；全量测试 **118/118** 通过（~4.1 s；含真实 ffmpeg 导出/代理/波形、撤销、PR 编辑内核、序列合成、i18n 三语、皮肤 8 套、AppPaths、zh-TC 迁移、I-115/116/117、I-119、I-121、I-120 预览来源/代理规则/清理 + 真实 ffmpeg 端到端代理回归） |
-| 实测 | Alpha_v0.9.2 打包脚本（2026-12-28）：冷启动墙钟 1154 / 953 / 939 ms（max 1154，<2 s）；空闲 WorkingSet 177.3 MB / Private 133.6 MB（<300 MB）；publish exe/dll FileVersion 0.9.2.0、ProductVersion `Alpha_v0.9.2+34adec46…`；setup ProductVersion `Alpha_v0.9.2` |
+| tag | `Alpha_v0.9.4` → c255dea（REST annotated tag 28eb904d0a7574ccc0320daf0c0a43af8beb45e4）；`Alpha_v0.9.3` → fb4e203；`Alpha_v0.9.2` → 7a8c43e（tag 对象 fb09c58）；旧 tag `v0.9.1-12201505` → 70dfadf、`v0.9.1` → 1d14e35、`v0.9.0` → f032c57，勿移动 |
+| Release | 测试版（`prerelease:true`）[Alpha_v0.9.4](https://github.com/playfox2025/LiteCut/releases/tag/Alpha_v0.9.4)，id=506617171；附件 id：green 984472641 / setup 984474001 / SHA256SUMS 984475640（digest 与本地一致）；当前测试版 Release 共 3 个：Alpha_v0.9.2（501021514）、Alpha_v0.9.3（506540100）、Alpha_v0.9.4（506617171）（留存上限 3 个） |
+| 产物 | `dist\LiteCut-Alpha_v0.9.4-win-x64-green.zip` 99,501,468 B / 94.9 MB，SHA256 `292655575a509f271b7787c5ff55d8c644ca191c49c2261f0f4a86e6e8b12707`<br>`dist\LiteCut-Alpha_v0.9.4-win-x64-setup.exe` 69,749,577 B / 66.5 MB，SHA256 `4069a8ddc927be97550d122d0bfc01f511fb7de51db43dd2b98d35e3912cbbc0`<br>`dist\SHA256SUMS.txt`（210 B，条目与上两行一致） |
+| 质量 | 构建 0 警告；全量测试 **127/127** 通过（~5.9 s；含真实 ffmpeg 导出/代理/波形、撤销、PR 编辑内核、序列合成、i18n 三语、皮肤 8 套、AppPaths、M3–M6 播放核心测试） |
+| 实测 | Alpha_v0.9.4 打包脚本（2027-01-01）：冷启动墙钟 1829 / 1445 / 1514 ms（max 1829，<2 s ✓）；空闲 WorkingSet 204.7 MB / Private 188.4 MB（<300 MB ✓）；publish exe/dll FileVersion 0.9.4.0、ProductVersion `Alpha_v0.9.4+…` |
 | 用户机器上已安装的测试副本 | `C:\Users\Administrator\Desktop\新建文件夹`（用户上次自行更新到 v0.9.1-12201505 之前的 v0.9.1；本会话未动用户安装）；`Alpha_v0.9.2` 尚未安装到用户机上，等用户确认/自行下载验收 |
 | README | 中英双语产品介绍（中文在前）+ 主界面截图 `docs\images\main-window.png`（2026-12-19 用安装版 v0.9.0 打开「演示工程」实拍：素材箱、预览、文字属性、多轨时间轴）。README 定位是介绍，不是进度表 |
 
 - **Alpha_v0.9.3（2027-01-01，测试版，分支 `exp/gpu-proxy-encode`）**：播放引擎重做 M0–M6 部分达成（MF 硬解 → D3D11 VideoProcessor → D3D9Ex 共享面 → D3DImage；WASAPI 音频主时钟 + ffmpeg PCM；D3D11 场景合成；暂停同源 + 暂停态 scrub + `playback-stats`），修 4K 预览回抽（IMFDXGIBuffer/IMFSample 过早释放）与 seek 死锁。测试 127/127；构建 0 警告。打包：green 99,498,055 B / setup 69,746,304 B（SHA256 见 dist\SHA256SUMS.txt）；冷启动 2212/1738/1751 ms（复测 2183/1794/1740 ms）**未达 2 s**；空闲 WS 205.2 MB / Private 192.0 MB。**未达成**：seek 精确帧落定慢；预热点、后台让路、设备丢失/多显卡/旋转/VFR/10-bit 回退、WriteableBitmap 回退、专用对照。Release `Alpha_v0.9.3`（prerelease）tag 打在 `exp/gpu-proxy-encode`；`main` 未合入。
+
+- **Alpha_v0.9.4（2027-01-01，测试版，分支 exp/gpu-proxy-encode）**：M6 补全——旋转元数据（displaymatrix → RotationDeg；rot90/rot180 对照 ffmpeg autorotate 通过，相关 0.95/0.96）、WriteableBitmap 呈现回退（D3DImage 失败/前缓冲不可用自动切换；LITECUT_PRESENT=wbm 可强制）、预热会话（热起播 40/42 ms、scrub 后 35 ms 复用 in-flight seek、逐帧 60 步只剩 6 次合并 seek）、30 s 空闲释放预热会话并回旧静帧、波形构建播放时取消/停播后续跑、兼容矩阵（VFR/MKV/10-bit/mf-sw/ffmpeg）。测试 127/127；构建 0 警告。打包 green 99,501,468 B / setup 69,749,577 B；冷启动 1829/1445/1514 ms（达标 <2 s）；WS 204.7 MB / Private 188.4 MB；Release `Alpha_v0.9.4`（prerelease，id 506617171，target exp/gpu-proxy-encode），main 未合入。**仍未达成**：seek 精确帧 ≤200 ms（0.9–4.7 s）、多图层偶发长缓冲未定位、设备丢失/多显卡/HDR 色调映射/空隙/离线/选框/HiDPI 专用对照、锁屏/RDP 前缓冲未真机验。
 
 已解决并留证的关键项（详见 `issues.md`、`docs\VERIFY.md`）：
 
@@ -88,7 +90,7 @@ pwsh -NoProfile -File scripts\make-installer.ps1 -Version Alpha_v0.9.2   # 只�
 
 ## 5. 已知遗留 / 可继续做的事（按优先级）
 
-- **播放引擎重做计划（2026-12-31，只定了方案，未改代码）**：`docs\PLAYBACK-ENGINE-PLAN.md`（分支 `exp/gpu-proxy-encode`）——不做 GPU 重编码代理，改为 PR/Mercury 式原生播放引擎（Media Foundation + D3D11VA 硬解、D3D11 全图层合成、D3DImage 呈现、WASAPI 音频主时钟、预热/预卷、三级回退），含硬指标、代码落点、M0~M6 阶段与验收矩阵；改约束：本分支播放允许用 Windows 自带 MF/D3D11/WASAPI（无 NuGet、无第三方 dll），ffmpeg 仍管导出/代理/音频混音/兜底。**2027-01-01：M0–M6 部分达成并发布 Alpha_v0.9.3（见 §1 的 2027-01-01 条与 plan §19–§23）；剩余项见 plan §22/§23。**
+- **播放引擎重做计划（2026-12-31，只定了方案，未改代码）**：`docs\PLAYBACK-ENGINE-PLAN.md`（分支 `exp/gpu-proxy-encode`）——不做 GPU 重编码代理，改为 PR/Mercury 式原生播放引擎（Media Foundation + D3D11VA 硬解、D3D11 全图层合成、D3DImage 呈现、WASAPI 音频主时钟、预热/预卷、三级回退），含硬指标、代码落点、M0~M6 阶段与验收矩阵；改约束：本分支播放允许用 Windows 自带 MF/D3D11/WASAPI（无 NuGet、无第三方 dll），ffmpeg 仍管导出/代理/音频混音/兜底。**2027-01-01：M0–M6 大部分达成并发布 Alpha_v0.9.4（见 §1 的 Alpha_v0.9.4 条与 plan §19–§28）；剩余项：seek 精确帧、多图层长缓冲、设备丢失/多显卡/HDR、专用对照。**
 - **GitHub #2（open，重复的 #1 已关）**：导入耗时 / 4K 首播顿挫 / 疑似音画不同步。**2026-12-28 已在 `Alpha_v0.9.2` 落地 I-120 预览代理体验改造**：导入不再同步转码（改为选到代理预设才后台按需生成）、后台转码播放时挂起让路、h264 且规格不超预设跳过转码、文件名按规格防旧复用、原画为默认；设计稿 `docs\PREVIEW-PROXY-PLAN.md`（已标已实施）。**仍留在 #2 的未做项**：4K 原画首播顿挫（泵启动/预缓冲/追帧丢帧策略/硬解评估）、音频主时钟 / PTS 调度（当前播放头仍墙钟驱动）、设计稿里标可取舍的卡顿提示条与来源/代理角标。详见 `issues.md` I-120 末尾。
 - **I-118 中文输入法拦截裸字母快捷键**：中文输入法中文模式下，Q/W/E 等裸字母在自动化下发时被 IME 截走（切英文输入法，或把 LiteCut 线程键盘输入语言临时切换后立即生效；Ctrl 组合键不受影响）。下一步：评估在 `Window_PreviewKeyDown`/InputBindings 处理 `ImeProcessedKey`、或至少提示用英文输入；已记录 `issues.md`。
 - **A10 Speed ≠ 1**：只有字段/夹取（0.1..20）/`SourceSpanUs=round(dur×speed)`/导出与属性面板提示（`speed-not-rendered:<id>`）；**没有变速渲染、没有 UI 设置入口**（改 JSON 才见）。T18 第 8 步（手改 speed=2 看提示）尚未人工逐项看，测试已覆盖。
