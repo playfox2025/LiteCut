@@ -433,3 +433,14 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
 - **构建/测试**：App Release 0 警告 0 错误；127/127 通过。
 - **未闭环（不计通过）**：暂停/拖动仍走旧 WPF 静帧路径（M6 scrub 引擎化）；WriteableBitmap 回退未做（失败仍 FailNative→旧帧泵）；空隙黑场/离线提示/选框位置/HiDPI 未专门对照；多图层 5 次运行中 1 次（multi2）出现 ~10 s 起播停顿，未复现。
 - 结论：**M5 主体通过（播放态全图层 GPU 合成）；统一预览与 scrub 收尾归 M6**。
+
+
+## 22. M6 进行中（2027-01-01，部分）
+
+证据：`.out\evidence\playback-engine\m6.md` + `m6\*.png|txt`。代码（改）：`PlaybackController.cs`（`HasPausedScene` / `SeekPausedStill`）、`MainWindow.xaml.cs`（暂停后保留场景合成帧；`RequestPreview(us, allowPausedScene)` 在播放头变化时优先 `SeekPausedStill`）。
+
+- **暂停同源（通过）**：`m3-multi` 原生播放 → 暂停：画面保留最后一张四层场景合成帧（`sceneBlits=605 sceneLayers=2420`，1.4×4），时间码 00:00:10:05，状态栏不显示「播放中」，未回旧逐层静帧。
+- **暂停态 scrub 引擎化（主体通过、落定慢）**：暂停后点时间轴标尺到 15.9 s → 引擎 `ps-seek target=10899841`（同会话，不新建解码器/音频），时间码立刻到 00:00:15:26；画面在 2.5 s 时仍是旧帧，4.7 s 时换成目标帧（两路 4K 丢读解码）。落定 2.5–4.7 s 偏慢（同 M2 seek 延迟问题）。
+- **未做（不计通过）**：预热点、后台任务让路、设备丢失/多显卡/旋转/VFR/10-bit 回退、`playback-stats`、`WriteableBitmap` 回退、空隙/离线/选框/HiDPI 专用对照、打包与 `Alpha_v0.9.3` 发布。
+- **未解异常**：多图层偶发长缓冲（multi2 ~10 s；本次第一跑 4.3 s 仍在缓冲时暂停 → 日志出现又一次 `playback-start` 而非 `playback-stop`，第二跑正常 1.4 s 缓冲）——未复现/未定位。
+- 结论：**M6 进行中，未完成；M0–M5 主体已交，M6 收尾项与测试版发布未做。**

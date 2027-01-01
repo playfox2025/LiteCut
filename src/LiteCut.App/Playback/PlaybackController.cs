@@ -295,6 +295,24 @@ public sealed class PlaybackController : IDisposable
         Play(us);
     }
 
+    /// <summary>M6：暂停后会话还在（解码器/队列/合成纹理都热着），可继续用它出静帧。</summary>
+    public bool HasPausedScene => _engine is not null && _presenter is not null && !_nativeFailed;
+
+    /// <summary>
+    /// M6 scrub 引擎化：暂停态把会话 seek 到目标位置，由同一套场景合成出静帧（与播放同源）。
+    /// 返回 false＝该位置超出当前会话范围或引擎不在，调用方回退旧的逐层静帧路径。
+    /// </summary>
+    public bool SeekPausedStill(long us)
+    {
+        if (_engine is not { } eng || _presenter is null || _nativeFailed || _snapshot is null) return false;
+        if (eng.State is EngineSessionState.Ended or EngineSessionState.Idle) return false;
+        if (us < _snapshot.FromUs || us >= _endUs) return false;
+        if (_nativePresentFailed) return false;
+        PositionUs = Math.Max(0, us);
+        try { eng.Seek(us - _snapshot.FromUs); return true; }
+        catch { return false; }
+    }
+
     private void OnTick(object? sender, EventArgs e)
     {
         if (_document is null) return;

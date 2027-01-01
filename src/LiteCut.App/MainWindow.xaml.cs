@@ -597,7 +597,7 @@ public partial class MainWindow : Window
             UpdatePlayheadText();
             if (_syncingPlayhead) return;
             if (_playback.IsActive) _playback.Seek(Timeline.PlayheadUs);
-            RequestPreview(Timeline.PlayheadUs);
+            RequestPreview(Timeline.PlayheadUs, allowPausedScene: true);
         };
         Timeline.PlayheadUs = _project.Timeline.PlayheadUs;
         _nativeMediaClipId = null;
@@ -1233,8 +1233,16 @@ public partial class MainWindow : Window
         UpdateProxyStatus();
         if (_playback.State == PlaybackState.Stopped)
         {
-            // 暂停：原生场景合成图（已烘焙全部变换）要交还给逐层绘制，静止帧由 RefreshPreviewAsync 抽帧重建。
-            RequestPreview(_playback.PositionUs);
+            // M6：暂停后原生会话还在时保留最后一张场景合成帧（与播放同源，不闪回逐层静帧）；
+            // 会话已释放（Stop / 回退）才由 RefreshPreviewAsync 抽帧重建。
+            if (_playback.UseNativePreview && _playback.HasPausedScene && _playback.NativeImage is { } pausedScene)
+            {
+                PreviewSurface.SceneImage = pausedScene;
+            }
+            else
+            {
+                RequestPreview(_playback.PositionUs);
+            }
         }
         if (_playback.State == PlaybackState.Ended)
         {
@@ -1308,11 +1316,20 @@ public partial class MainWindow : Window
         if (_session is not null) SeekTo(_session.Document.SequenceEndUs);
     }
 
-    private void RequestPreview(long us)
+    private void RequestPreview(long us, bool allowPausedScene = false)
     {
         if (_session is null || PreviewSurface is null) return;
         PreviewSurface.TimeUs = us;
         if (_playback.IsActive) { EnsurePlaybackVideo(); return; }
+        // M6 scrub 引擎化：播放头拖动/定位时，暂停态也优先走同一个原生会话出场景静帧（不回退旧抽帧）。
+        if (allowPausedScene && _playback.SeekPausedStill(us))
+        {
+            _previewGeneration++; // 取消挂起的旧逐层静帧
+            _previewLoadedMedia.Clear();
+            if (_playback.NativeImage is { } scene) PreviewSurface.SceneImage = scene;
+            PreviewHint.Visibility = Visibility.Collapsed;
+            return;
+        }
         _ = RefreshPreviewAsync(us);
     }
 
