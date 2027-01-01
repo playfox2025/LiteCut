@@ -1,7 +1,28 @@
 # 更新日志（CHANGELOG）
 
-LiteCut 发布记录。版本号规则：**正式版 v1.0.0 留到 Android 手机版发布之后**；当前稳定版为 **v0.9.1**（最新小修复 `v0.9.1-12201505`），最新测试版为 **Alpha_v0.9.3**（2027-01-01，分支 `exp/gpu-proxy-encode` 播放引擎重做）；小修复不升版本号，沿用原版本号加 `-MMDDHHMM`（月日时分）尾缀，如 **v0.9.1-12201505**；只有功能/较大改动才升 x.y.z。要加试验性功能或改底层结构先测时，用 `Alpha_` + 对应的正式版版本号（如现时点大改叫 `Alpha_v0.9.1`）。
+LiteCut 发布记录。版本号规则：**正式版 v1.0.0 留到 Android 手机版发布之后**；当前稳定版为 **v0.9.1**（最新小修复 `v0.9.1-12201505`），最新测试版为 **Alpha_v0.9.4**（2027-01-01，分支 `exp/gpu-proxy-encode` 播放引擎重做）；小修复不升版本号，沿用原版本号加 `-MMDDHHMM`（月日时分）尾缀，如 **v0.9.1-12201505**；只有功能/较大改动才升 x.y.z。要加试验性功能或改底层结构先测时，用 `Alpha_` + 对应的正式版版本号（如现时点大改叫 `Alpha_v0.9.1`）。
 产物与校验和见 `dist\SHA256SUMS.txt`；每版的证据、根因与验证步骤见 `docs\REPORT.md`、`docs\VERIFY.md`、`issues.md`。
+
+## Alpha_v0.9.4 — 2027-01-01（测试版）
+
+> 分支 `exp/gpu-proxy-encode`：M6 完成度补全（旋转、呈现回退、预热点、空闲释放、后台让路、兼容矩阵）。测试版 Release 标 `prerelease:true`。
+
+### Added
+- M6 旋转元数据：`MediaProbe` 解析 displaymatrix → `Asset.RotationDeg` → `PlaybackClip.RotationDeg`；MF 路径 `SceneCompositor` UV 旋转 + 90/270 宽高互换（rot90/rot180 对照 ffmpeg autorotate 通过，相关 0.95/0.96）。
+- M6 呈现回退：`IScenePresenter` / `WriteableBitmapPresenter`（staging 读回 → `WritePixels`）；`D3DImage` 构造失败自动软呈现（`native-presenter-fallback`），前缓冲不可用切换（`native-presenter-switch`）；`LITECUT_PRESENT=wbm` 可强制。
+- M6 预热会话：`PlaybackController.Prepare` 在播放头预建会话（防抖）；Play 命中 PreparedSession 直接起时钟（热起播 ≤42 ms，实测 40/42 ms）；scrub 后 Play 复用 in-flight seek（35 ms）。
+- M6 停播 30 s 空闲释放预热会话（`ReleaseIdle` → 回旧逐层静帧路径）；波形构建让路：播放时取消构建（`waveform-yielded`），停播后续跑完成；代理转码播放时挂起（沿用已有）。
+- M6 兼容/回退矩阵：VFR / MKV / 10-bit（MPEG-2 8-bit NV12 可播，HDR 色调映射未做）/ mf-sw / ffmpeg 回退，见 plan §24。
+
+### Fixed
+- 逐帧步进 `UsToFrameRounded`（Timecode.cs），60 步逐帧只剩 6 次合并 seek。
+- 预热点：Buffering 中不重发 in-flight seek（`RequestedTargetUs`）。
+
+### Known issues（不计通过）
+- seek 精确帧落定仍慢（约 0.9–4.7 s 量级；A5 ≤200 ms 未达）；多图层偶发长缓冲未定位。
+- 设备丢失/多显卡专门用例、HDR 色调映射、空隙/离线/选框/HiDPI 专用对照未做；锁屏/RDP 前缓冲不可用未在真机验证。
+- 冷启动本次 1829/1445/1514 ms（最大 1829 < 2 s）；空闲 WS 204.7 MB / Private 188.4 MB。
+- 打包：green 99,501,468 B / setup 69,749,577 B。
 
 ## Alpha_v0.9.3 — 2027-01-01（测试版）
 

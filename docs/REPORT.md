@@ -259,3 +259,18 @@ dotnet run --project tests\LiteCut.Tests -c Release   # 全量测试
 - **未做/未达**：seek 精确帧 ≤200 ms 未达（落定 0.9–4.7 s）；预热点、后台让路、设备丢失/多显卡/旋转/VFR/10-bit 回退、WriteableBitmap 回退、专用对照未做；多图层偶发长缓冲未定位。
 - **实测**：冷启动 2212/1738/1751 ms（复测 2183/1794/1740 ms，最大 > 2 s SPEC 未达）；空闲 WorkingSet 205.2 MB / Private 192.0 MB；green 99,498,055 B / setup 69,746,304 B。
 - **发布**：GitHub Release `Alpha_v0.9.3`，`prerelease:true`，target `exp/gpu-proxy-encode` 分支提交。
+
+
+## 2027-01-01 Alpha_v0.9.4 测试版：M6 补全（旋转/呈现回退/预热/空闲释放/后台让路）
+
+- **版本**：`Alpha_v0.9.4`（测试版，分支 `exp/gpu-proxy-encode`）：AppInfo.Version / InformationalVersion=`Alpha_v0.9.4`，csproj Version `0.9.4-alpha`、AssemblyVersion/FileVersion `0.9.4.0`，make-package/make-installer/installer.nsi 同步。
+- **内容**（自 Alpha_v0.9.3 起 5 个提交）：M6 旋转元数据（90c0c3b）、WriteableBitmap 呈现回退（5da4a6c）、预热会话/热起播/scrub 复用/UsToFrameRounded（dc142a0）、停播 30 s 释放预热会话 + 波形构建让路（a510722）、兼容/回退矩阵（a29bb02）。
+- **验证**：构建 0 警告 0 错误；127/127 测试；证据见 `docs\PLAYBACK-ENGINE-PLAN.md` §24–§28、`.out\evidence\playback-engine\m6\`。
+  - 旋转：rot90 竖画幅与 ffmpeg autorotate 参考相关 0.9515，rot180 相关 0.9601。
+  - 呈现回退：`LITECUT_PRESENT=wbm` 强制软呈现：nana 310/310/310 err=""；multi 四层 443 presented / 329 sceneBlits / 1316 layers，画面一致。
+  - 预热：nana2 首帧 99.6 ms、原生 333 帧 dropped 0、err=""；热起播 40/42 ms；scrub 后 35 ms 复用 in-flight seek；60 步逐帧 6 次合并 seek。
+  - 空闲释放：prepare 23:23:58.114 → `native-preheat-released afterMs=30000` 23:24:28.149；释放后按 Play 重新 `native-engine-start`，playback-stop presented=176 dropped=0 err=""。
+  - 波形让路：`waveform-yielded` 在 playback-start 后 43 ms 取消；停播后缓存重建 97,640 B。
+- **未做/未达**：seek 精确帧落定慢（A5 ≤200 ms 未达）；多图层偶发长缓冲未定位；设备丢失/多显卡专门用例、HDR 色调映射、空隙/离线/选框/HiDPI 对照未做；锁屏/RDP 前缓冲不可用未真机验。
+- **实测（打包脚本）**：冷启动 1829/1445/1514 ms（最大 1829 < 2 s）；空闲 WorkingSet 204.7 MB / Private 188.4 MB；green 99,501,468 B / setup 69,749,577 B；SHA256 见 dist\SHA256SUMS.txt。
+- **发布**：GitHub Release `Alpha_v0.9.4`（prerelease，target `exp/gpu-proxy-encode`）。

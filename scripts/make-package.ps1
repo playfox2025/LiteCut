@@ -1,4 +1,4 @@
-# 生成绿色包并做基础测量
+﻿# 生成绿色包并做基础测量
 
 # 用法：在仓库根目录执行
 #   pwsh -File scripts\make-package.ps1
@@ -14,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-$versionLabel = 'Alpha_v0.9.3'
+$versionLabel = 'Alpha_v0.9.4'
 $publishDir = Join-Path $root '.tmp\publish'
 $distDir = Join-Path $root 'dist'
 $zipPath = Join-Path $distDir "LiteCut-$versionLabel-win-x64-green.zip"

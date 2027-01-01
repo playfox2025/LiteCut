@@ -455,3 +455,22 @@ T15 真机已验（2026-12-16，用户授权自动操作与截图；程序取 `.
 | 打包 | green 99,498,055 B / setup 69,746,304 B；冷启动 2212/1738/1751 ms（复测 2183/1794/1740 ms，**最大 > 2 s 未达标**）；空闲 WS 205.2 MB / Private 192.0 MB | dist\、make-package.ps1 输出 |
 
 未验证：预热点、后台让路、设备丢失/多显卡/旋转/VFR/10-bit 回退、`WriteableBitmap` 回退、专用对照（空隙/离线/选框/HiDPI）、seek 精确帧 ≤200 ms。
+
+
+---
+
+## Alpha_v0.9.4 验证（2027-01-01，M6 补全）
+
+构建 `dotnet build LiteCut.slnx -c Release` 0 警告 0 错误；`dotnet run --project tests\LiteCut.Tests\LiteCut.Tests.csproj -c Release --no-build` 127/127 通过（5.9 s）。
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| M6 旋转元数据 | rot90 竖画幅与 ffmpeg autorotate 相关 0.9515（vs cw 参考 −0.9469）；rot180 与 auto180 相关 0.9601 | `.tmp\m3-verify\m6-rot90-native\`、`m6-rot180-native\`；plan §25 |
+| M6 兼容/回退矩阵 | VFR 按真实 PTS 选帧；MKV mf-hw 直开；10-bit 降 8-bit NV12 可播（HDR 色调映射未做）；mf-sw/ffmpeg 回退 ok | `.out\evidence\playback-engine\m6\compat\README.md`；plan §24 |
+| M6 呈现回退 | `LITECUT_PRESENT=wbm`：nana 310/310/310 err=""；multi 443 presented / 329 sceneBlits / 1316 layers，画面一致 | `.out\evidence\playback-engine\m6\`；plan §26 |
+| M6 预热点/热起播/scrub | 首帧 99.6 ms；原生 333 帧 dropped 0 err=""；热起播 40/42 ms；scrub 后 35 ms 复用 in-flight seek；60 步逐帧 6 次合并 seek | `.tmp\m3-verify\` logs；plan §27 |
+| M6 停播 30 s 空闲释放 | prepare → `native-preheat-released afterMs=30000`（实际 ~30034 ms）；释放后按 Play 重新 `native-engine-start`，playback-stop presented=176 dropped=0 err="" | `.out\evidence\playback-engine\m6\`；plan §28 |
+| M6 波形构建让路 | `waveform-yielded` 在 playback-start 后 43 ms 取消；停播后缓存重建 97,640 B | plan §28 |
+| 打包实测 | green 99,501,468 B / setup 69,749,577 B；冷启动 1829/1445/1514 ms（最大 < 2 s ✓）；空闲 WS 204.7 MB / Private 188.4 MB（< 300 MB ✓） | `dist\SHA256SUMS.txt`、make-package.ps1 输出 |
+
+未验证/未达：seek 精确帧落定慢（A5 ≤200 ms 未达）；多图层偶发长缓冲未定位；设备丢失/多显卡专门用例、HDR 色调映射、空隙/离线/选框/HiDPI 对照未做；锁屏/RDP 前缓冲不可用未真机验证。
