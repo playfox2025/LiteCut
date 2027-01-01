@@ -20,6 +20,7 @@ public sealed class PreviewSurface : FrameworkElement
     private EditSession? _session;
     private long _timeUs;
     private readonly Dictionary<string, ImageSource> _media = new();
+    private ImageSource? _sceneImage;
 
     private enum DragKind
     {
@@ -67,6 +68,7 @@ public sealed class PreviewSurface : FrameworkElement
         {
             _session = value;
             _media.Clear();
+            _sceneImage = null;
             ResetDrag();
             InvalidateVisual();
         }
@@ -90,6 +92,19 @@ public sealed class PreviewSurface : FrameworkElement
         if (frame is null) _media.Remove(clipId);
         else _media[clipId] = frame;
         InvalidateVisual();
+    }
+
+    /// <summary>M5：原生场景合成器输出的整幅画面（已包含全部可见图层与变换）。
+    /// 非 null 时 OnRender 直接铺这张图（只保留选择框等叠加层）；null 回到逐层绘制（暂停/拖动、旧路径与回退）。</summary>
+    public ImageSource? SceneImage
+    {
+        get => _sceneImage;
+        set
+        {
+            if (ReferenceEquals(_sceneImage, value)) return;
+            _sceneImage = value;
+            InvalidateVisual();
+        }
     }
 
     /// <summary>取图像的像素尺寸（位图源或 D3DImage）。</summary>
@@ -186,34 +201,42 @@ public sealed class PreviewSurface : FrameworkElement
         dc.PushClip(new RectangleGeometry(stage));
         dc.PushTransform(new MatrixTransform(Matrix.Identity * MakeStage(stage, seq)));
         var layers = SequenceComposition.VisualLayersAt(doc, _timeUs);
-        // 顶层在前：倒着画，先画底层
-        for (var i = layers.Count - 1; i >= 0; i--)
+        if (_sceneImage is not null)
         {
-            var clip = layers[i].Clip;
-            var t = clip.Transform ?? TransformState.Center(seq.Width, seq.Height);
-            var op = Math.Clamp(t.Opacity * clip.Opacity, 0, 1);
-            if (op <= 0.001) continue;
-            if (clip.Kind == ClipKind.Text && clip.Text is not null)
+            // 原生场景合成（M5）：整幅画面已是所有可见图层的合成结果，直接铺满序列画布。
+            dc.DrawImage(_sceneImage, new Rect(0, 0, seq.Width, seq.Height));
+        }
+        else
+        {
+            // 顶层在前：倒着画，先画底层
+            for (var i = layers.Count - 1; i >= 0; i--)
             {
-                var (w, h, _) = TextLayerRenderer.Measure(clip.Text, ppd);
-                if (w < 0.5 || h < 0.5) continue;
-                var bounds = new Rect(0, 0, w, h);
-                var m = LayerGeometry.LayerMatrix(bounds, t, seq.Width, seq.Height);
-                dc.PushOpacity(op);
-                dc.PushTransform(new MatrixTransform(m));
-                TextLayerRenderer.Draw(dc, clip.Text, ppd);
-                dc.Pop();
-                dc.Pop();
-            }
-            else if (_media.TryGetValue(clip.Id, out var img) && TryMediaSize(img, out var mediaW, out var mediaH))
-            {
-                var bounds = LayerGeometry.Fit(seq.Width, seq.Height, mediaW, mediaH);
-                var m = LayerGeometry.LayerMatrix(bounds, t, seq.Width, seq.Height);
-                dc.PushOpacity(op);
-                dc.PushTransform(new MatrixTransform(m));
-                dc.DrawImage(img, bounds);
-                dc.Pop();
-                dc.Pop();
+                var clip = layers[i].Clip;
+                var t = clip.Transform ?? TransformState.Center(seq.Width, seq.Height);
+                var op = Math.Clamp(t.Opacity * clip.Opacity, 0, 1);
+                if (op <= 0.001) continue;
+                if (clip.Kind == ClipKind.Text && clip.Text is not null)
+                {
+                    var (w, h, _) = TextLayerRenderer.Measure(clip.Text, ppd);
+                    if (w < 0.5 || h < 0.5) continue;
+                    var bounds = new Rect(0, 0, w, h);
+                    var m = LayerGeometry.LayerMatrix(bounds, t, seq.Width, seq.Height);
+                    dc.PushOpacity(op);
+                    dc.PushTransform(new MatrixTransform(m));
+                    TextLayerRenderer.Draw(dc, clip.Text, ppd);
+                    dc.Pop();
+                    dc.Pop();
+                }
+                else if (_media.TryGetValue(clip.Id, out var img) && TryMediaSize(img, out var mediaW, out var mediaH))
+                {
+                    var bounds = LayerGeometry.Fit(seq.Width, seq.Height, mediaW, mediaH);
+                    var m = LayerGeometry.LayerMatrix(bounds, t, seq.Width, seq.Height);
+                    dc.PushOpacity(op);
+                    dc.PushTransform(new MatrixTransform(m));
+                    dc.DrawImage(img, bounds);
+                    dc.Pop();
+                    dc.Pop();
+                }
             }
         }
 

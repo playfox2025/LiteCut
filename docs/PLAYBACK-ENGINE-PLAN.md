@@ -424,3 +424,12 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
 - **边界**：44.1 kHz 源（AAC 44.1k 静音 → aresample 48k）：`clockKind=wasapi`、Ended、lag max 16.7 ms（30 fps ½ 帧）、seekErr 278 µs，通过；无音轨（`--mode session`，QPC 时钟）presented 240、dropped 0、superseded 0，通过。**空隙静音、静音轨、丢失设备未做专门用例（未计通过）**。
 - **构建/测试**：App、PlaybackBench Release 0 警告 0 错误；127/127 通过（未新增单测）。
 - 结论：**M4 主体通过（WASAPI 音频主时钟接入，A3 音画差达标）**；未验证的空隙静音/静音轨/丢失设备与 `maxExtrapolationUs` 收紧待收尾或 M5 处理；下一步 M5（全图层 GPU 合成与统一预览）。
+
+## 21. M5 验证结果（2027-01-01）
+
+证据：`.out\evidence\playback-engine\m5.md` + `m5\*.png|csv`。代码（新）：`Playback\Engine\PlaybackScene.cs`、`SceneContentBuilder.cs`、`SceneCompositor.cs`、`Interop\D3D11Draw.cs`；（改）`D3DImagePresenter.cs`（`Present(PlaybackScene, SceneCompositor)`）、`PlaybackSession.cs`（`ScenePresented` / `EmitScene` / 内容指纹去重 / `LITECUT_PB_DIAG` 诊断）、`PlaybackController.cs`（`SceneCompositor` + `OnEngineScene` + `NativeSummary` 加 `sceneBlits/sceneLayers/sceneSyncMs`）、`PreviewSurface.cs`（`SceneImage`）、`MainWindow.xaml.cs`（原生播放时 Surface 只铺场景图；暂停回旧逐层静帧）。
+
+- **全图层 GPU 场景合成落地**：一次 Render 把全部可见层（多视频层经各层 D3D11 VideoProcessor 输出到离屏纹理；图片/文字在 UI 线程预渲染成 Pbgra32 纹理）经自写 HLSL（vs_4_0/ps_4_0，预乘 alpha src-over，线性采样）叠到一张 BGRA8 输出纹理，带 `LayerGeometry.LayerMatrix` 的缩放/旋转/不透明度；只对内容指纹变化（clip 集合/帧引用）时触发，`Map(READ)` 同步写签名。**真机对照通过**：`m3-multi.lcproj`（V1 4K 视频全屏、V2 第二路 4K 视频 scale0.42 rotate−4° opacity0.9、V3 PNG scale0.24、V4 文字）在原生播放下 4 层同帧正确呈现（`sceneBlits=1071 sceneLayers=4284`，=4×；multi4/5/6 同为 4×），与 `LITECUT_PLAYBACK_ENGINE=legacy` 旧 WPF 路径同屏对照截图一致（几何/缩放/旋转/半透明/文字位置）。单视频层 `nana-scene1`：sceneBlits 794 / sceneLayers 794，trace sig 186.89→188.05。
+- **构建/测试**：App Release 0 警告 0 错误；127/127 通过。
+- **未闭环（不计通过）**：暂停/拖动仍走旧 WPF 静帧路径（M6 scrub 引擎化）；WriteableBitmap 回退未做（失败仍 FailNative→旧帧泵）；空隙黑场/离线提示/选框位置/HiDPI 未专门对照；多图层 5 次运行中 1 次（multi2）出现 ~10 s 起播停顿，未复现。
+- 结论：**M5 主体通过（播放态全图层 GPU 合成）；统一预览与 scrub 收尾归 M6**。

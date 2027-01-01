@@ -40,9 +40,11 @@ public sealed class PlaybackController : IDisposable
     private GpuDevice? _gpu;
     private D3DImagePresenter? _presenter;
     private GpuCompositor? _compositor;
+    private SceneCompositor? _sceneCompositor;
     private PlaybackSession? _engine;
     private PlaybackSnapshot? _snapshot;
     private Action<PlaybackClip, VideoFrame>? _frameHandler;
+    private Action<PlaybackScene>? _sceneHandler;
     private bool _nativeRequested;
     private bool _nativeFailed;
     private string _nativeError = "";
@@ -55,6 +57,8 @@ public sealed class PlaybackController : IDisposable
     private long _nativeStateSinceTicks;
     private PlaybackState _nativeLastMapped;
     private long _nativeBufferingWatchdogMs = 4000;
+    private static bool DiagOn => Environment.GetEnvironmentVariable("LITECUT_PB_DIAG") is { Length: > 0 };
+    private long _diagLastTicks;
 
     // 诊断：环境变量 LITECUT_TRACE_PRESENT=<文件路径> 时，把每次上屏帧的 PTS / 时刻写成 CSV（仅排查用）
     private static readonly object _traceLock = new();
@@ -151,6 +155,7 @@ public sealed class PlaybackController : IDisposable
                    $"peak={(_nativePipe?.Peak ?? 0):0.000} " +
                    $"firstFrameMs={eng.FirstFrameMs?.ToString("0.0") ?? "-"} bufferMs={eng.BufferReadyMs?.ToString("0.0") ?? "-"} stalls={eng.StallCount} maxGapMs={eng.MaxGapMs:0.0} " +
                    $"blits={_compositor?.BlittedFrames ?? 0} vpBuilds={_compositor?.ProcessorBuilds ?? 0} lastBlitMs={_compositor?.LastBlitMs ?? 0:0.00} lastSyncMs={_compositor?.LastSyncMs ?? 0:0.00} " +
+                   $"sceneBlits={_sceneCompositor?.BlittedFrames ?? 0} sceneLayers={_sceneCompositor?.LayersDrawn ?? 0} sceneSyncMs={_sceneCompositor?.LastSyncMs ?? 0:0.00} " +
                    $"presented9={_presenter?.PresentedFrames ?? 0} err={eng.LastError ?? ""}";
         }
     }
@@ -169,6 +174,7 @@ public sealed class PlaybackController : IDisposable
             _gpu = GpuDevice.Create();
             _presenter = new D3DImagePresenter(_gpu, hwnd);
             _compositor = new GpuCompositor(_gpu);
+            _sceneCompositor = new SceneCompositor(_gpu);
             _frameHandler = OnEngineFrame;
             _nativeRequested = true;
             _nativeFailed = false;
@@ -388,8 +394,19 @@ public sealed class PlaybackController : IDisposable
         }
 
         var eng = new PlaybackSession(_gpu!, snap, _ffmpeg, queueDepth: 12, prebufferFrames: 8, clock);
-        if (_frameHandler is null) _frameHandler = OnEngineFrame;
-        eng.FramePresented += _frameHandler;
+        if (_sceneCompositor is not null)
+        {
+            // M5（计划 §10）：原生路径改成整幅场景合成（多视频层 + 图片 + 文字 + 变换/透明度）。
+            if (_sceneHandler is null) _sceneHandler = OnEngineScene;
+            try { _sceneCompositor.SetContent(SceneContentBuilder.Build(snap, fromUs, endUs)); }
+            catch (Exception ex) { LiteCut.App.App.Log.Warn("native-scene-content-failed", ("error", ex.Message)); }
+            eng.ScenePresented += _sceneHandler;
+        }
+        else
+        {
+            if (_frameHandler is null) _frameHandler = OnEngineFrame;
+            eng.FramePresented += _frameHandler;
+        }
         _snapshot = snap;
         _engine = eng;
         _nativePipe = pipe;
@@ -439,6 +456,42 @@ public sealed class PlaybackController : IDisposable
         }
     }
 
+    /// <summary>M5：在会话 tick 线程同步调用：场景（所有可见图层 + 各层当前帧）有变化。
+    /// 按序列尺寸准备输出纹理，把整幅场景合成进去并安排 D3DImage 更新。</summary>
+    private void OnEngineScene(PlaybackScene scene)
+    {
+        var compositor = _sceneCompositor;
+        var presenter = _presenter;
+        if (compositor is null || presenter is null) return;
+        int w = Math.Max(2, scene.SequenceWidth), h = Math.Max(2, scene.SequenceHeight);
+        presenter.EnsureSizeOnUi(w, h, out var err);
+        if (err is not null)
+        {
+            _nativePresentFailed = true;
+            _nativeError = "presenter: " + err;
+            return;
+        }
+        if (!presenter.Present(scene, compositor))
+        {
+            _nativePresentFailed = true;
+            _nativeError = "scene: " + (compositor.LastError.Length > 0 ? compositor.LastError : "render failed");
+            return;
+        }
+        // 诊断：顶层视频剪辑 id（第一层带视频帧的）。
+        string? topClip = null;
+        VideoFrame? topFrame = null;
+        foreach (var layer in scene.Layers)
+        {
+            if (layer.Frame is { } f && topClip is null) { topClip = layer.Clip.ClipId; topFrame = f; }
+        }
+        Volatile.Write(ref _nativeClipId, topClip);
+        if (!_traceFailed)
+        {
+            double tMs = (Stopwatch.GetTimestamp() - _traceOriginTicks) * 1000.0 / Stopwatch.Frequency;
+            TraceLine($"{tMs:0.000},{_nativeSessionFromUs + Math.Max(0, _engine?.ClockPositionUs ?? 0)},{topFrame?.SessionPtsUs ?? 0},{topFrame?.PtsUs ?? 0},{w},{h},{topClip ?? "scene"},{topFrame?.SubresourceIndex ?? 0},{compositor.LastSignature:0.00},{_engine?.LastPresentLagUs ?? 0}");
+        }
+    }
+
     private void UpdateFromEngine(PlaybackSession eng)
     {
         if (_nativePresentFailed)
@@ -459,6 +512,7 @@ public sealed class PlaybackController : IDisposable
         {
             _nativeLastMapped = mapped;
             _nativeStateSinceTicks = Stopwatch.GetTimestamp();
+            if (DiagOn) LiteCut.App.App.Log.Info("pc-state", ("from", State.ToString()), ("mapped", mapped.ToString()), ("engine", st.ToString()), ("pos", _nativeSessionFromUs + Math.Max(0, eng.ClockPositionUs)));
         }
         else if (mapped == PlaybackState.Starting)
         {
@@ -504,6 +558,15 @@ public sealed class PlaybackController : IDisposable
             }
         }
         PositionUs = pos;
+        if (DiagOn)
+        {
+            long nowDiag = Stopwatch.GetTimestamp();
+            if (nowDiag - _diagLastTicks > Stopwatch.Frequency / 2)
+            {
+                _diagLastTicks = nowDiag;
+                LiteCut.App.App.Log.Info("pc-diag", ("state", State.ToString()), ("engine", st.ToString()), ("pos", pos), ("clock", eng.ClockPositionUs));
+            }
+        }
     }
 
     /// <summary>原生路径失败：结束当前原生会话并重启旧的 QPC/音频时钟 + FFmpeg 帧泵。</summary>
@@ -535,6 +598,7 @@ public sealed class PlaybackController : IDisposable
         _nativePresentFailed = false;
         if (eng is null) return;
         try { if (_frameHandler is not null) eng.FramePresented -= _frameHandler; } catch { }
+        try { if (_sceneHandler is not null) eng.ScenePresented -= _sceneHandler; } catch { }
         try { eng.Dispose(); } catch { }
         try { _nativeClock?.Dispose(); } catch { }
         _nativeClock = null;
@@ -547,6 +611,8 @@ public sealed class PlaybackController : IDisposable
         DisposeEngine();
         try { _compositor?.Dispose(); } catch { }
         _compositor = null;
+        try { _sceneCompositor?.Dispose(); } catch { }
+        _sceneCompositor = null;
         try { _presenter?.Dispose(); } catch { }
         _presenter = null;
         try { _gpu?.Dispose(); } catch { }

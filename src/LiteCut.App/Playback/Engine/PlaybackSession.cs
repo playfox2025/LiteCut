@@ -71,6 +71,13 @@ public sealed class PlaybackSession : IDisposable
     private readonly List<double> _seekLatencyMs = new();
     private readonly List<double> _decodeMsScratch = new();
 
+    // 临时诊断：环境变量 LITECUT_PB_DIAG 时把状态切换写进 app 日志（排查多图层起播卡顿）
+    private static bool DiagOn => Environment.GetEnvironmentVariable("LITECUT_PB_DIAG") is { Length: > 0 };
+    private static void Diag(string ev, params (string, object?)[] fields)
+    {
+        try { LiteCut.App.App.Log.Info(ev, fields); } catch { /* bench 进程里没有 App */ }
+    }
+
     public EngineSessionState State => (EngineSessionState)_stateInt;
     public PlaybackSnapshot Snapshot => _snapshot;
     /// <summary>首帧上屏（帧变化）耗时：从 Play() 到第一次 FrameChanged，毫秒。</summary>
@@ -137,6 +144,11 @@ public sealed class PlaybackSession : IDisposable
     /// 不做跨线程投递；UI 更新须由调用者自己安排。
     /// </summary>
     public event Action<PlaybackClip, VideoFrame>? FramePresented;
+
+    /// <summary>M5（计划 §10）：场景（全部可见图层 + 各层当前帧）变化时触发，供 GPU 合成整幅画面。</summary>
+    public event Action<PlaybackScene>? ScenePresented;
+    private long _lastSceneSig;
+    private bool _hasSceneSig;
 
     public PlaybackSession(GpuDevice gpu, PlaybackSnapshot snapshot, string? ffmpegPath = null, int queueDepth = 12, int prebufferFrames = 8, ISessionClock? clock = null)
     {
@@ -349,12 +361,14 @@ public sealed class PlaybackSession : IDisposable
 
         if (state == EngineSessionState.Playing && !want)
         {
+            if (DiagOn) Diag("ps-pause", ("clock", _clock.PositionUs));
             _clock.Pause();
             _stateInt = (int)EngineSessionState.Paused;
             return;
         }
         if (state == EngineSessionState.Paused && want)
         {
+            if (DiagOn) Diag("ps-resume", ("clock", _clock.PositionUs));
             _clock.Resume();
             _stateInt = (int)EngineSessionState.Playing;
             state = EngineSessionState.Playing;
@@ -370,6 +384,7 @@ public sealed class PlaybackSession : IDisposable
                 _clock.Start(target);
                 _stateInt = (int)EngineSessionState.Playing;
                 state = EngineSessionState.Playing;
+                if (DiagOn) Diag("ps-play", ("target", target), ("bufferReadyMs", BufferReadyMs), ("clock", _clock.PositionUs));
             }
             else
             {
@@ -383,6 +398,7 @@ public sealed class PlaybackSession : IDisposable
         long now = _clock.PositionUs;
         if (now >= _endSessionUs && _endSessionUs > 0)
         {
+            if (DiagOn) Diag("ps-ended", ("now", now), ("end", _endSessionUs));
             _clock.Pause();
             _stateInt = (int)EngineSessionState.Ended;
             return;
@@ -423,6 +439,7 @@ public sealed class PlaybackSession : IDisposable
                 l.Eos = false;
             }
         }
+        if (DiagOn) Diag("ps-seek", ("target", target));
         _clock.Pause();
         lock (_codecGate)
         {
@@ -567,7 +584,11 @@ public sealed class PlaybackSession : IDisposable
                 inputs.Add(new SchedulerLayerInput { LayerKey = l.Key, Queue = stamps, HalfFrameUs = layerHalf > 0 ? layerHalf : halfFrameUs });
             }
         }
-        if (inputs.Count == 0) return;
+        if (inputs.Count == 0)
+        {
+            EmitScene(nowUs);
+            return;
+        }
         SchedulerTick tick = _scheduler.Tick(nowUs, inputs);
         double seekMs = -1;
         PlaybackClip? topClip = null;
@@ -641,6 +662,50 @@ public sealed class PlaybackSession : IDisposable
             try { FramePresented?.Invoke(topClip, topFrame); }
             catch (Exception ex) { LastError = "FramePresented: " + ex.Message; }
         }
+        EmitScene(nowUs);
+    }
+
+    /// <summary>把当前可见图层（含图片/文字/所有视频层）做成 PlaybackScene；内容指纹没变就不触发。</summary>
+    private void EmitScene(long nowUs)
+    {
+        if (ScenePresented is null) return;
+        long timelineUs = _snapshot.FromUs + nowUs;
+        var visible = _snapshot.VisibleClipsAt(timelineUs);
+        PlaybackScene scene;
+        lock (_gate)
+        {
+            long sig = 1469598103934665603L;
+            var layers = new List<SceneLayer>(visible.Count);
+            for (int vi = 0; vi < visible.Count; vi++)
+            {
+                var clip = visible[vi];
+                VideoFrame? frame = null;
+                if (!clip.IsText && !clip.IsImage)
+                {
+                    for (int i = 0; i < _layers.Count; i++)
+                        if (_layers[i].Clip.ClipId == clip.ClipId) { frame = _layers[i].Shown; break; }
+                }
+                layers.Add(new SceneLayer { Clip = clip, Frame = frame });
+                unchecked
+                {
+                    sig = sig * 1099511628211L ^ (long)StringComparer.Ordinal.GetHashCode(clip.ClipId);
+                    sig = sig * 1099511628211L ^ (frame is null ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(frame));
+                }
+            }
+            if (_hasSceneSig && sig == _lastSceneSig) return;
+            _lastSceneSig = sig; _hasSceneSig = true;
+            scene = new PlaybackScene
+            {
+                Layers = layers,
+                SequenceWidth = _snapshot.SequenceWidth,
+                SequenceHeight = _snapshot.SequenceHeight,
+                TimelineUs = timelineUs,
+                Signature = sig,
+            };
+        }
+        // 事件在锁外触发：Present 会切到 UI 线程（EnsureSizeOnUi），锁内触发可能死锁。
+        try { ScenePresented?.Invoke(scene); }
+        catch (Exception ex) { LastError = "ScenePresented: " + ex.Message; }
     }
 
     // ---------------- dispose ----------------

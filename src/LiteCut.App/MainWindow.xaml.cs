@@ -1231,6 +1231,11 @@ public partial class MainWindow : Window
         else StopPlaybackVideo();
         UpdateProxyQueuePause();
         UpdateProxyStatus();
+        if (_playback.State == PlaybackState.Stopped)
+        {
+            // 暂停：原生场景合成图（已烘焙全部变换）要交还给逐层绘制，静止帧由 RefreshPreviewAsync 抽帧重建。
+            RequestPreview(_playback.PositionUs);
+        }
         if (_playback.State == PlaybackState.Ended)
         {
             _syncingPlayhead = true;
@@ -1431,6 +1436,17 @@ public partial class MainWindow : Window
             return;
         }
 
+        // M5（计划 §10）：原生引擎输出整幅场景合成画面（多视频层 + 图片 + 文字 + 变换/透明度），
+        // Surface 只铺这一张 D3DImage（仍叠加选择手柄）；旧 FFmpeg 帧泵与逐层媒体加载都不启动。
+        if (_playback.UseNativePreview && _playback.NativeImage is { } nativeImage)
+        {
+            if (_nativeMediaClipId is not null) ClearNativeMedia();
+            _previewLoadedMedia.Clear();
+            PreviewSurface.SceneImage = nativeImage;
+            PreviewHint.Visibility = Visibility.Collapsed;
+            return;
+        }
+
         // 不再可见的媒体从 Surface 摘掉
         var visible = layers.Where(l => l.Clip.Kind != ClipKind.Text).Select(l => l.Clip.Id).ToHashSet();
         foreach (var key in _previewLoadedMedia.Where(k => !visible.Contains(k)).ToList())
@@ -1456,24 +1472,6 @@ public partial class MainWindow : Window
                 continue;
             }
             video ??= layer;
-        }
-        // M3：原生引擎（MF 解码 + D3D11 合成）接管画面时，Surface 上挂的是 D3DImage；
-        // 旧 FFmpeg 帧泵不再启动。原生尚未出第一帧时保持上一张静帧。
-        if (_playback.UseNativePreview)
-        {
-            var nativeClip = _playback.NativeClipId;
-            var nativeImage = _playback.NativeImage;
-            if (nativeClip is not null && nativeImage is not null && layers.Any(l => l.Clip.Id == nativeClip))
-            {
-                if (_nativeMediaClipId is not null && _nativeMediaClipId != nativeClip) ClearNativeMedia();
-                PreviewSurface.SetMedia(nativeClip, nativeImage);
-                _previewLoadedMedia.Remove(nativeClip);
-                _nativeMediaClipId = nativeClip;
-                PreviewHint.Visibility = Visibility.Collapsed;
-                return;
-            }
-            if (_nativeMediaClipId is not null && layers.All(l => l.Clip.Id != _nativeMediaClipId)) ClearNativeMedia();
-            return;
         }
         if (video is null)
         {
@@ -1546,6 +1544,7 @@ public partial class MainWindow : Window
     {
         _previewLoadedMedia.Clear();
         _nativeMediaClipId = null;
+        PreviewSurface.SceneImage = null;
         PreviewSurface.ClearMedia();
         PreviewHint.Text = hint;
         PreviewHint.Visibility = Visibility.Visible;
@@ -1556,6 +1555,7 @@ public partial class MainWindow : Window
         // 时间轴空隙就是纯黑（v0.2 UI-3）：不显示任何文字提示。
         _previewLoadedMedia.Clear();
         _nativeMediaClipId = null;
+        PreviewSurface.SceneImage = null;
         PreviewSurface.ClearMedia();
         PreviewHint.Visibility = Visibility.Collapsed;
     }
@@ -1563,6 +1563,7 @@ public partial class MainWindow : Window
     /// <summary>把原生引擎挂上去的 D3DImage 从 Surface 摘掉（回到暂停态静帧前调用）。</summary>
     private void ClearNativeMedia()
     {
+        PreviewSurface.SceneImage = null;
         if (_nativeMediaClipId is null) return;
         var id = _nativeMediaClipId;
         _nativeMediaClipId = null;

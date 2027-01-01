@@ -217,6 +217,19 @@ public sealed class D3DImagePresenter : IDisposable
         }
     }
 
+    /// <summary>M5：把一个完整场景（多图层合成）渲染到当前输出纹理并安排一次 D3DImage 更新。tick 线程调用。</summary>
+    public bool Present(PlaybackScene scene, SceneCompositor compositor)
+    {
+        lock (_gate)
+        {
+            if (_disposed || _tex11 == IntPtr.Zero || _width <= 0 || _staging == IntPtr.Zero) return false;
+            if (!compositor.Render(scene, _tex11, _width, _height, _staging)) return false;
+            Interlocked.Increment(ref _presentCount);
+            QueueDirtyLocked();
+            return true;
+        }
+    }
+
     private void QueueDirtyLocked()
     {
         if (Interlocked.Exchange(ref _dirtyQueued, 1) != 0) return;
