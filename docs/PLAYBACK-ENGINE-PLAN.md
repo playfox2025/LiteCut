@@ -502,3 +502,13 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
   - `m6-waveform-yield1`：删 `Config\cache\waveforms\ast_nana.wfp` 后打开 m3-nana → `playback-start` 23:26:58.445 → `waveform-yielded asset=ast_nana` 23:26:58.488（43 ms 后取消构建）→ 23:27:01.436 `playback-stop` → 缓存重建 `ast_nana.wfp` 97,640 B（停播后续跑完成）。
   - 截图：本轮用户在使用桌面，`t01/t02` 的 CopyFromScreen 抓到壁纸（不作视觉证据）；结论基于日志与缓存文件。
 - 遗留：设备丢失/多显卡专门用例、空隙/离线/选框/HiDPI 专用对照、seek 落定慢（A5）、多图层偶发长缓冲、冷启动 ≈2.2 s 仍未闭环。
+
+## §29 2027-01-01 M6 出口指标 A6：调度线程去自旋（主进程 CPU 较旧路径降 53%+）
+
+- 实测（`.out\evidence\playback-engine\m6\cpu-a6.txt`，脚本 `.tmp\m3-verify\measure-cpu.ps1`，单核=100% 口径，Play 后计 15 s 的 `Process.TotalProcessorTime` 增量 / 墙钟）：同一 4K60 H.264 `Nanatsukaze - 七ツ風.mp4` 原画（`m3-nana.lcproj`）——legacy 旧路径 主进程 97.7% / 99.0%（两次）、子进程 ffmpeg 209.5% / 224.1%；native 修复前主进程 129.6%（不达标）；修复后主进程 46.5% / 45.0%（较旧路径下降 ≈53–54% ✓ A6）、子进程 0.3–0.4%、总进程树 ≈45–46%（旧 ≈307–323%，降幅 ≈85%）。暂停态 10 s：修复前 125.6% → 修复后 3.2%。
+- 根因：`src\LiteCut.App\Playback\Engine\PlaybackSession.cs` `TickLoop` 4 ms 一步，用 `Thread.Sleep(0)` + `Thread.SpinWait(400)` 忙等 → 即使暂停也吃满一个核（与解码/时钟无关）。
+- 修复：`PlaybackSession` 增加 `CreateWaitableTimerExW(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)` 高精度可等待定时器；`TickLoop` 用 `SetWaitableTimer` + `WaitForSingleObject` 阻塞等到下一步（`_tickTimer == IntPtr.Zero` 时回退旧自旋）；`Dispose` 里 `CloseHandle`。步进窗口仍 4 ms，唤醒精度不变。
+- 修复后验证（App Release 0 警告 0 错误；测试 127/127；证据在 `.out\evidence\playback-engine\m6\`）：
+  - `m6-timer-nana`（GUI 连播 13 s，trace 815 帧，`timer-nana-trace.csv` / `timer-nana-applog.txt` / `timer-nana-during.png`）：present_lag |us| p50 6.11 ms、p99 8.11 ms、max 8.33 ms（≤½ 帧）；frame_session 单调无回退无重复；14 个 subresource；呈现间隔中位 15.6 ms（60 fps 内容）；firstFrameMs 216.1、BufferReadyMs 206.8、stalls 1、maxGapMs 48.8、dropped 0、superseded 0、underrunFrames 0、presented 815 = sceneBlits 815。
+  - `m6-timer-multi`（4 层场景 5.0→13 s，录 8 s）：presented 1020、sceneBlits 1010、sceneLayers 4040、dropped 0、superseded 0、stalls 2、maxGapMs 36.6、underrunFrames 0；firstFrameMs 2340.5（双视频冷起播慢，旧遗留，本轮未动）。
+  - 未测：A6 的 GPU 侧利用率未采数（只报 CPU）。Alpha_v0.9.4 测试版（c255dea）构建于本修复之前；本修复未发布。

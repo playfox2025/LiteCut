@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using LiteCut.Core.Playback;
 
 namespace LiteCut.App.Playback.Engine;
@@ -43,6 +44,20 @@ public sealed class PlaybackSession : IDisposable
     private readonly List<Layer> _layers = new();
     private readonly Thread _decodeThread, _tickThread;
     private readonly AutoResetEvent _wakeDecode = new(false);
+    // M6 性能：调度线程原先是 4 ms 一步的忙等循环（Sleep(0)+SpinWait），暂停时也吃满一个核。
+    // 改为高精度可等待定时器（Win10 1803+）阻塞等到下一步；创建失败则回退旧的自旋等待。
+    private IntPtr _tickTimer;
+    private const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x00000002;
+    private const uint SYNCHRONIZE = 0x00100000;
+    private const uint TIMER_MODIFY_STATE = 0x0002;
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateWaitableTimerExW(IntPtr lpTimerAttributes, string? lpTimerName, uint dwFlags, uint dwDesiredAccess);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetWaitableTimer(IntPtr hTimer, ref long pDueTime, int lPeriod, IntPtr pfnCompletionRoutine, IntPtr lpArgToCompletionRoutine, bool fResume);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
     private readonly Stopwatch _sw = Stopwatch.StartNew();
     private volatile bool _dispose;
     private volatile int _stateInt;
@@ -167,6 +182,7 @@ public sealed class PlaybackSession : IDisposable
         _endSessionUs = ComputeEndSessionUs(snapshot);
         _decodeThread = new Thread(DecodeLoop) { IsBackground = true, Name = "LiteCut.Playback.Decode" };
         _tickThread = new Thread(TickLoop) { IsBackground = true, Name = "LiteCut.Playback.Tick" };
+        try { _tickTimer = CreateWaitableTimerExW(IntPtr.Zero, null, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, SYNCHRONIZE | TIMER_MODIFY_STATE); } catch { _tickTimer = IntPtr.Zero; }
         _decodeThread.Start();
         _tickThread.Start();
     }
@@ -342,13 +358,28 @@ public sealed class PlaybackSession : IDisposable
             }
             // 混合同步：约 4 ms 一步（Thread.Sleep(1) 在低 timer resolution 下可能是 15 ms）
             long next = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 4 / 1000;
-            while (!_dispose)
+            if (_tickTimer != IntPtr.Zero)
             {
-                long left = next - Stopwatch.GetTimestamp();
-                if (left <= 0) break;
-                long leftUs = left * 1_000_000 / Stopwatch.Frequency;
-                if (leftUs > 1500) Thread.Sleep(0);
-                else Thread.SpinWait(400);
+                // 高精度定时器阻塞等到下一步（不再自旋烧 CPU）
+                while (!_dispose)
+                {
+                    long left = next - Stopwatch.GetTimestamp();
+                    if (left <= 0) break;
+                    long due = Math.Max(1, left * 10_000_000L / Stopwatch.Frequency);
+                    if (!SetWaitableTimer(_tickTimer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false)) { Thread.Sleep(1); break; }
+                    WaitForSingleObject(_tickTimer, 32);
+                }
+            }
+            else
+            {
+                while (!_dispose)
+                {
+                    long left = next - Stopwatch.GetTimestamp();
+                    if (left <= 0) break;
+                    long leftUs = left * 1_000_000 / Stopwatch.Frequency;
+                    if (leftUs > 1500) Thread.Sleep(0);
+                    else Thread.SpinWait(400);
+                }
             }
         }
     }
@@ -765,6 +796,7 @@ public sealed class PlaybackSession : IDisposable
         try { _wakeDecode.Set(); } catch { }
         try { if (Thread.CurrentThread != _tickThread) _tickThread.Join(1500); } catch { }
         try { if (Thread.CurrentThread != _decodeThread) _decodeThread.Join(2000); } catch { }
+        try { if (_tickTimer != IntPtr.Zero) { CloseHandle(_tickTimer); _tickTimer = IntPtr.Zero; } } catch { }
         lock (_codecGate)
         {
             lock (_gate)
