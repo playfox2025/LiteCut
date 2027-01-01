@@ -469,3 +469,13 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
 - 验证素材：`.tmp\m6-compat\rot90.mp4`（base8 流拷贝 + displaymatrix 90）、`rot180.mp4`（`-display_rotation 180` → ffmpeg 显示 −180）；工程 `.tmp\m6-compat\rot90.lcproj` / `rot180.lcproj`（序列 1280x720@30，asset.rotationDeg 90/180）。`verify-nana-native.ps1` 抓帧 `m6-rot90-native` / `m6-rot180-native`：日志 backend=mf-hw clock=wasapi audio=mix underrun 0 err=""，sceneBlits 158 / 128。during.png：rot90 → 竖向内容居中（186×322 px 画幅），与 ffmpeg autorotate 参考 `auto.png`（720×1280，与 `-noautorotate -vf transpose=cclock` 逐像素同）灰度相关 0.9515（顺时针 cw 参考 −0.9469）；rot180 → 与 `auto180.png` 相关 0.9601（对 auto 0.0087）。
 - 构建 0 警告 0 错误；测试 127/127。
 - 未覆盖：MF_MT_VIDEO_ROTATION 写入型文件（只按 displaymatrix）；旧帧泵对旋转素材的适配（代理由 ffmpeg autorotate 生成，已是正向，不走旋转）。
+
+
+## §26 2027-01-01 M6 呈现回退 WriteableBitmap + 前缓冲切换（22:38–22:45）
+
+- 新 `src\LiteCut.App\Playback\Engine\IScenePresenter.cs`（Image / PresentVariant / PresentedFrames / EnsureSizeOnUi / Present×2 / Dispose），`D3DImagePresenter` 实现之（Image 属性类型改 ImageSource），新增 `FrontBufferAvailableChanged` 事件（`D3DImage.IsFrontBufferAvailableChanged` → 恢复时锁内重新 SetBackBuffer + 标脏 → 抛事件）。
+- 新 `WriteableBitmapPresenter.cs`：同一 D3D11 合成路径（输出纹理 RT|SRV 不共享 + 整幅 STAGING + 签名小 staging）→ Present 内 `CopyResource(staging, tex)` → `Map(READ)` 逐行 Marshal.Copy 到 `_pending` → BeginInvoke(Render) 在 UI 线程交换到 `_writing` 后 `WriteableBitmap(Bgra32).WritePixels`。尺寸变化时重建 WriteableBitmap（控制器 `NativeImage` 每次读 `_presenter.Image`，MainWindow 的 EnsurePlaybackVideo 会拿到新对象）。
+- `PlaybackController`：`_presenter` 改 IScenePresenter；AttachNative 里先建 GpuDevice/Compositor/SceneCompositor 与 WriteableBitmapPresenter；`LITECUT_PRESENT=wbm` 强制软件呈现（日志 native-presenter-forced）；`new D3DImagePresenter` 抛异常 → 日志 native-presenter-fallback（to=writeable-bitmap, reason=d3dimage: …）并直接用软呈现（不再整条引擎失败退旧帧泵）；`OnFrontBufferAvailableChanged`：false→切软（native-presenter-switch），true→切回 D3D；ReleaseNativeObjects 释放两个呈现器。`NativeSummary` 的 presentVariant 走 PresentVariant。
+- 实测（`verify-nana-native.ps1` + `LITECUT_PRESENT=wbm`）：m6-wbm-nana（4K nana，5 s）：native-presenter-forced → native-engine-attached present=WriteableBitmap；playback-stop … presented=310 sceneBlits=310 presented9=310 err=""；during.png 预览正常显示动漫画面。m6-wbm-multi（4 图层场景）：presented 443 / sceneBlits 329 / sceneLayers 1316、underrun 0、err=""；during.png 与 D3DImage 多图层画面一致（旋转内层视频 + 图片 + 文字 + 透明度）。
+- 构建 0 警告 0 错误；测试 127/127。
+- 未验证：锁屏/RDP 实际前缓冲不可用场景（只能按 WPF 事件语义实现，未在真机触发）；D3D11 设备丢失重建（ResetDevice）未做；软呈现性能未测（计划只要求回退可用）。

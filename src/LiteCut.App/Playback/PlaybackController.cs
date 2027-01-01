@@ -38,7 +38,10 @@ public sealed class PlaybackController : IDisposable
 
     // ---- M3 原生播放引擎（MF 解码 + D3D11 合成 + D3DImage 展示）----
     private GpuDevice? _gpu;
-    private D3DImagePresenter? _presenter;
+    private IScenePresenter? _presenter;
+    private D3DImagePresenter? _d3dPresenter;
+    private WriteableBitmapPresenter? _softPresenter;
+    private volatile bool _usingSoftPresenter;
     private GpuCompositor? _compositor;
     private SceneCompositor? _sceneCompositor;
     private PlaybackSession? _engine;
@@ -173,10 +176,34 @@ public sealed class PlaybackController : IDisposable
         try
         {
             _gpu = GpuDevice.Create();
-            _presenter = new D3DImagePresenter(_gpu, hwnd);
             _compositor = new GpuCompositor(_gpu);
             _sceneCompositor = new SceneCompositor(_gpu);
             _frameHandler = OnEngineFrame;
+            _softPresenter = new WriteableBitmapPresenter(_gpu);
+            string forced = Environment.GetEnvironmentVariable("LITECUT_PRESENT") ?? "";
+            if (string.Equals(forced, "wbm", StringComparison.OrdinalIgnoreCase))
+            {
+                _presenter = _softPresenter;
+                _usingSoftPresenter = true;
+                LiteCut.App.App.Log.Info("native-presenter-forced", ("to", "writeable-bitmap"));
+            }
+            else
+            {
+                try
+                {
+                    var d3d = new D3DImagePresenter(_gpu, hwnd);
+                    _d3dPresenter = d3d;
+                    d3d.FrontBufferAvailableChanged += OnFrontBufferAvailableChanged;
+                    _presenter = d3d;
+                }
+                catch (Exception ex)
+                {
+                    _d3dPresenter = null;
+                    _presenter = _softPresenter;
+                    _usingSoftPresenter = true;
+                    LiteCut.App.App.Log.Warn("native-presenter-fallback", ("to", "writeable-bitmap"), ("reason", "d3dimage: " + ex.Message));
+                }
+            }
             _nativeRequested = true;
             _nativeFailed = false;
             _nativeError = "";
@@ -190,6 +217,27 @@ public sealed class PlaybackController : IDisposable
             LiteCut.App.App.Log.Warn("native-engine-attach-failed", ("error", ex.Message));
             ReleaseNativeObjects();
             return false;
+        }
+    }
+
+    /// <summary>M6：D3DImage 前缓冲不可用（锁屏/RDP 切换等）时切到软件拷贝呈现，恢复后切回 D3DImage。UI 线程触发。</summary>
+    private void OnFrontBufferAvailableChanged(bool available)
+    {
+        if (_nativeFailed) return;
+        if (!available)
+        {
+            if (!_usingSoftPresenter && _softPresenter is not null)
+            {
+                _presenter = _softPresenter;
+                _usingSoftPresenter = true;
+                LiteCut.App.App.Log.Warn("native-presenter-switch", ("to", "writeable-bitmap"), ("reason", "front-buffer-unavailable"));
+            }
+        }
+        else if (_usingSoftPresenter && _d3dPresenter is not null)
+        {
+            _presenter = _d3dPresenter;
+            _usingSoftPresenter = false;
+            LiteCut.App.App.Log.Info("native-presenter-switch", ("to", "d3dimage"), ("reason", "front-buffer-restored"));
         }
     }
 
@@ -648,8 +696,12 @@ public sealed class PlaybackController : IDisposable
         _compositor = null;
         try { _sceneCompositor?.Dispose(); } catch { }
         _sceneCompositor = null;
-        try { _presenter?.Dispose(); } catch { }
+        try { _d3dPresenter?.Dispose(); } catch { }
+        _d3dPresenter = null;
+        try { _softPresenter?.Dispose(); } catch { }
+        _softPresenter = null;
         _presenter = null;
+        _usingSoftPresenter = false;
         try { _gpu?.Dispose(); } catch { }
         _gpu = null;
     }

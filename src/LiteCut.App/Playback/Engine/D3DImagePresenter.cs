@@ -11,7 +11,7 @@ namespace LiteCut.App.Playback.Engine;
 /// 线程：EnsureSize / Dispose 必须在创建它的 UI 线程调用；Present 在会话 tick 线程调用（只碰 D3D11 与共享纹理，
 /// 完成后向 UI 线程投递一次 AddDirtyRect）。D3D9Ex 设备按 LUID 与 GpuDevice 对齐并启用 Multithreaded。
 /// </summary>
-public sealed class D3DImagePresenter : IDisposable
+public sealed class D3DImagePresenter : IScenePresenter
 {
     private readonly GpuDevice _gpu;
     private readonly Dispatcher _dispatcher;
@@ -31,9 +31,10 @@ public sealed class D3DImagePresenter : IDisposable
         _dispatcher = Dispatcher.CurrentDispatcher;
         _dirtyAction = PresentDirty;
         InitD3D9(hwnd);
+        _image.IsFrontBufferAvailableChanged += OnFrontBufferAvailabilityChanged;
     }
 
-    public D3DImage Image => _image;
+    public ImageSource Image => _image;
     public int Version => Volatile.Read(ref _version);
     public int PixelWidth { get { lock (_gate) return _width; } }
     public int PixelHeight { get { lock (_gate) return _height; } }
@@ -41,6 +42,33 @@ public sealed class D3DImagePresenter : IDisposable
     /// <summary>实际成功创建设备的呈现参数组合（诊断用）。</summary>
     public string PresentVariant { get; private set; } = "";
     public long PresentedFrames => Interlocked.Read(ref _presentCount);
+
+    /// <summary>M6：前缓冲可用性变化（true=恢复，false=不可用：锁屏/RDP 切换等）。在 UI 线程触发。</summary>
+    public event Action<bool>? FrontBufferAvailableChanged;
+
+    private void OnFrontBufferAvailabilityChanged(object? sender, DependencyPropertyChangedEventArgs e)
+    {
+        bool available = _image.IsFrontBufferAvailable;
+        if (available)
+        {
+            // 前缓冲恢复后按 WPF 约定重新 SetBackBuffer 并标脏一次，让 D3DImage 重新接收画面。
+            lock (_gate)
+            {
+                if (!_disposed && _surf9 != IntPtr.Zero && _width > 0 && _height > 0)
+                {
+                    try
+                    {
+                        _image.Lock();
+                        _image.SetBackBuffer(D3DResourceType.IDirect3DSurface9, _surf9, true);
+                        _image.AddDirtyRect(new Int32Rect(0, 0, _width, _height));
+                        _image.Unlock();
+                    }
+                    catch { /* 下一次 Present 会再标脏 */ }
+                }
+            }
+        }
+        FrontBufferAvailableChanged?.Invoke(available);
+    }
 
     private void InitD3D9(IntPtr hwnd)
     {
@@ -298,6 +326,7 @@ public sealed class D3DImagePresenter : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
+            _image.IsFrontBufferAvailableChanged -= OnFrontBufferAvailabilityChanged;
             ReleaseOutputLocked();
             Com.SafeRelease(ref _device9);
             Com.SafeRelease(ref _d3d9);
