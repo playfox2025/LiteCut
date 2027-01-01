@@ -553,3 +553,8 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
   - 本计划此前自定的 A5「跳转 ≤200 ms 恢复」**不是用户要求**，降级为诊断指标，不再当硬验收/不达标项报；两段式定位、scrub 节流、预热点等已做的工作保留（体验有益）。
 - 现状对照（`Alpha_v0.9.4` 绿色包实测，2027-01-01）：冷启动 1829 / 1445 / 1514 ms（window-ctor ≈0.8 s、show ≈1.7 s），空闲 WorkingSet 204.7 MB → 完整版 ≤1 s **尚未达标**；精简版 ≤200 ms 离现状差一个数量级，需先明确「启动」的终点（窗口出现/可交互/首帧画面）与精简版范围再设计（本轮只记口径，不动启动实现）。
 - 待用户确认：① 启动的计时终点（进程启动 → 主窗口首帧可见？可交互？）；② 冷启动/热启动是否分别设限；③ 精简版砍掉哪些功能（例如不加载完整 UI / 仅播放器？）。
+- **启动现状实测（2027-01-02 00:57，本分支 dev 构建 `src\LiteCut.App\bin\Release\net10.0-windows\LiteCut.exe`；脚本 `.tmp\m3-verify\measure-startup.ps1`；结果 `startup-measure-current.json`）**：
+  - 进程启动 → 主窗口可见：**1669 / 1452 / 1685 ms**（另 2 次带插桩 1854 / 1716）；App 自测 `startup ms`（Show 返回时）1509 / 1366 / 1534 ms。
+  - `startup-phases`：paths+log 36–41 ms、prefs 到 108（≈70 ms）、i18n→134（≈26）、skins→155（≈21）、theme→161（≈6）、window-ctor→762（≈600）、show→1509（≈747）。
+  - 构造内插桩细分：`InitializeComponent` ≈500–550 ms（占 ctor ≈90%）；UpdateSourceCombo+BuildTextAlignCombo ≈20–23；NewDocument ≈2–3；BindSession ≈20–26；ctor 合计 544–598 ms。`window-loaded` 在 ctor 后 ≈400 ms 触发（Show 期间），Show 返回前又 ≈400 ms。
+  - 结论：完整版 ≤1 s 要砍 ~0.5–0.7 s，主战场是 MainWindow 的 `InitializeComponent`（≈0.5 s）与 Show/首次布局渲染（≈0.8 s）；进程启动→ctor 前已 ≈0.23 s，**精简版 ≤200 ms 在现有 WPF 主窗形态下不可行**，需另立轻量入口/原生壳形态（待用户定口径与范围）。（插桩代码已还原，工作区干净。）
