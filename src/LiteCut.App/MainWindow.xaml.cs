@@ -55,6 +55,10 @@ public partial class MainWindow : Window
     private readonly PlaybackController _playback = new();
     private readonly System.Windows.Threading.DispatcherTimer _preheatTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
     private readonly System.Windows.Threading.DispatcherTimer _preheatIdleTimer = new() { Interval = TimeSpan.FromSeconds(30) };
+    // M6 scrub 节流：暂停态拖动播放头最多每 ScrubIntervalMs 向引擎发一次 seek（≈15 fps），期间的移动合并到最新位置。
+    private const long ScrubIntervalMs = 67;
+    private readonly System.Windows.Threading.DispatcherTimer _scrubTimer = new() { Interval = TimeSpan.FromMilliseconds(ScrubIntervalMs) };
+    private long _lastScrubSeekMs = -1000;
     private CancellationTokenSource? _waveformCts;
     private bool _waveformsRunning;
     private bool _waveformsDirty;
@@ -104,6 +108,7 @@ public partial class MainWindow : Window
         _playback.StateChanged += OnPlaybackState;
         _preheatTimer.Tick += OnPreheatTimerTick;
         _preheatIdleTimer.Tick += OnPreheatIdleTimerTick;
+        _scrubTimer.Tick += OnScrubTimerTick;
         VolumeSlider.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler(VolumeSlider_DragStarted));
         VolumeSlider.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler(VolumeSlider_DragCompleted));
         VolumeSlider.PreviewMouseWheel += VolumeSlider_PreviewMouseWheel;
@@ -601,12 +606,22 @@ public partial class MainWindow : Window
         _session.Changed += OnDocumentChanged;
         Timeline.Session = _session;
         PreviewSurface.Session = _session;
+        _scrubTimer.Stop();
+        _lastScrubSeekMs = -1000;
         Timeline.PlayheadChanged += (_, _) =>
         {
             UpdatePlayheadText();
             if (_syncingPlayhead) return;
-            if (_playback.IsActive) _playback.Seek(Timeline.PlayheadUs);
-            RequestPreview(Timeline.PlayheadUs, allowPausedScene: true);
+            if (_playback.IsActive)
+            {
+                _playback.Seek(Timeline.PlayheadUs);
+                RequestPreview(Timeline.PlayheadUs, allowPausedScene: true);
+            }
+            else
+            {
+                // M6 scrub 节流：暂停态拖动时 ≤15 fps 出关键帧草图，松手后由尾部那次 seek 落定到准确帧。
+                RequestScrubPreview(Timeline.PlayheadUs);
+            }
             QueuePreheat();
         };
         Timeline.PlayheadUs = _project.Timeline.PlayheadUs;
@@ -1428,6 +1443,33 @@ public partial class MainWindow : Window
             return;
         }
         _ = RefreshPreviewAsync(us);
+    }
+
+    /// <summary>
+    /// M6 scrub 节流（≤15 fps）：暂停态拖动播放头/步进时，至多每 67 ms 向引擎发一次 seek；
+    /// 间隔内的多次移动只记下最新位置，由定时器补一次（尾部那次即松手后的准确落定）。
+    /// 首次移动立即发，单击定位不增加延迟。
+    /// </summary>
+    private void RequestScrubPreview(long us)
+    {
+        if (_session is null) return;
+        long now = Environment.TickCount64;
+        if (now - _lastScrubSeekMs >= ScrubIntervalMs)
+        {
+            _scrubTimer.Stop();
+            _lastScrubSeekMs = now;
+            RequestPreview(us, allowPausedScene: true);
+            return;
+        }
+        if (!_scrubTimer.IsEnabled) _scrubTimer.Start();
+    }
+
+    private void OnScrubTimerTick(object? sender, EventArgs e)
+    {
+        _scrubTimer.Stop();
+        if (_session is null || _playback.IsActive) return;
+        _lastScrubSeekMs = Environment.TickCount64;
+        RequestPreview(Timeline.PlayheadUs, allowPausedScene: true);
     }
 
     // 暂停态：按图层合成（v0.2.0）。底层视频抽帧 → Surface 按剪辑 ID 收帧；图片直接读文件；文字由 Surface 现画。

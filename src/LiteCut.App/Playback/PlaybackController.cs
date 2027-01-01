@@ -58,6 +58,7 @@ public sealed class PlaybackController : IDisposable
     private long _nativeRequestedFromUs;
     private volatile bool _nativePresentFailed;
     private long _nativeStateSinceTicks;
+    private long _nativeProgressSeen = -1;
     private PlaybackState _nativeLastMapped;
     private long _statsLastTicks;
     private long _nativeBufferingWatchdogMs = 4000;
@@ -476,7 +477,12 @@ public sealed class PlaybackController : IDisposable
             }
         }
 
-        var eng = new PlaybackSession(_gpu!, snap, _ffmpeg, queueDepth: 12, prebufferFrames: 8, clock);
+        // MF 硬解的样本池有限：我们为修「回抽」而长持 IMFSample/IMFDXGIBuffer，缓冲/暂停期间最多只能攥住约 8–10 个采样，
+        // 超过后 ReadSample 会一直阻塞等空闲输出采样（多图层时会把 Buffering 拖死）。队列 6 + 预缓冲 4，留出安全余量。
+        int qd = 6, pb = 4;
+        if (int.TryParse(Environment.GetEnvironmentVariable("LITECUT_QUEUE_DEPTH"), out var qdEnv) && qdEnv > 0) qd = qdEnv;
+        if (int.TryParse(Environment.GetEnvironmentVariable("LITECUT_PREBUFFER"), out var pbEnv) && pbEnv > 0) pb = pbEnv;
+        var eng = new PlaybackSession(_gpu!, snap, _ffmpeg, queueDepth: qd, prebufferFrames: pb, clock);
         if (_sceneCompositor is not null)
         {
             // M5（计划 §10）：原生路径改成整幅场景合成（多视频层 + 图片 + 文字 + 变换/透明度）。
@@ -500,9 +506,10 @@ public sealed class PlaybackController : IDisposable
         _nativePresentFailed = false;
         _nativeLastMapped = PlaybackState.Starting;
         _nativeStateSinceTicks = Stopwatch.GetTimestamp();
+        _nativeProgressSeen = -1;
         LiteCut.App.App.Log.Info("native-engine-start", ("fromUs", fromUs), ("endUs", endUs), ("hw", _gpu!.HasHardwareDecoder),
             ("layers", snap.VideoTracks.Count(t => t.Clips.Any(c => c.IsOnline && !c.IsText && !c.IsImage && !string.IsNullOrEmpty(c.AssetPath)))),
-            ("queue", 12), ("prebuffer", 8), ("clock", eng.ClockKind),
+            ("queue", eng.QueueDepth), ("prebuffer", eng.PrebufferFrames), ("clock", eng.ClockKind),
             ("audio", pipe is null ? "none" : pipe.IsSilence ? "silence" : "mix"));
         if (autoPlay) eng.Play();
         else eng.Seek(0); // M6 预热点：不启动时钟，先让会话缓冲到目标帧并呈现暂停画面；按 Play 时热启动
@@ -586,6 +593,7 @@ public sealed class PlaybackController : IDisposable
         var compositor = _sceneCompositor;
         var presenter = _presenter;
         if (compositor is null || presenter is null) return;
+        if (DiagOn) LiteCut.App.App.Log.Info("scene-begin", ("layers", scene.Layers.Count));
         int w = Math.Max(2, scene.SequenceWidth), h = Math.Max(2, scene.SequenceHeight);
         presenter.EnsureSizeOnUi(w, h, out var err);
         if (err is not null)
@@ -600,6 +608,7 @@ public sealed class PlaybackController : IDisposable
             _nativeError = "scene: " + (compositor.LastError.Length > 0 ? compositor.LastError : "render failed");
             return;
         }
+        if (DiagOn) LiteCut.App.App.Log.Info("scene-presented", ("layers", scene.Layers.Count));
         // 诊断：顶层视频剪辑 id（第一层带视频帧的）。
         string? topClip = null;
         VideoFrame? topFrame = null;
@@ -639,6 +648,14 @@ public sealed class PlaybackController : IDisposable
         }
         else if (mapped == PlaybackState.Starting)
         {
+            // 进度感知看门狗：只要解码线程还在推进（入队 / 丢帧接近目标 / 换帧上屏），就重新计时。
+            // 4K 长 GOP 的 seek 要从关键帧逐帧丢到目标，单层就可能 2 s+；仍无任何进展才判卡死并回退。
+            long progress = eng.DecodedFrames + eng.SeekDroppedFrames + eng.PresentedFrames;
+            if (progress != _nativeProgressSeen)
+            {
+                _nativeProgressSeen = progress;
+                _nativeStateSinceTicks = Stopwatch.GetTimestamp();
+            }
             double ms = (Stopwatch.GetTimestamp() - _nativeStateSinceTicks) * 1000.0 / Stopwatch.Frequency;
             if (ms > _nativeBufferingWatchdogMs)
             {

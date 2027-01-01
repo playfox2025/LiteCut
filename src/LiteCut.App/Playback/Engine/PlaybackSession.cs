@@ -145,6 +145,8 @@ public sealed class PlaybackSession : IDisposable
         }
     }
     public long SeekCount => Interlocked.Read(ref _seekCount);
+    /// <summary>本轮定位为抵达目标已经丢掉的帧数（解码线程推进时递增；用作缓冲看门狗的进度信号）。</summary>
+    public long SeekDroppedFrames => Interlocked.Read(ref _seekDroppedFrames);
     /// <summary>相邻两次换帧的间隔样本数。</summary>
     public long GapCount => Interlocked.Read(ref _gapCount);
     /// <summary>卡顿段数：相邻两帧上屏间隔超过 1.5×帧时长（只统计一次播放中途的换帧间隔，seek 后第一帧不算）。</summary>
@@ -299,14 +301,18 @@ public sealed class PlaybackSession : IDisposable
                         if (count >= _capacity || layer.Eos || layer.Decoder is null) continue;
 
                         var sw = Stopwatch.GetTimestamp();
+                        bool diagRead = DiagOn && Interlocked.Increment(ref _diagReads) <= 400;
+                        if (diagRead) Diag("ps-read-begin", ("layer", layer.Key), ("n", _diagReads), ("count", count));
                         VideoFrame? f;
                         try { f = layer.Decoder.ReadFrame(); }
                         catch (Exception ex)
                         {
+                            if (diagRead) Diag("ps-read-throw", ("layer", layer.Key), ("err", ex.Message));
                             lock (_gate) { layer.Error = ex.Message; layer.Eos = true; LastError = ex.Message; }
                             continue;
                         }
                         double ms = (Stopwatch.GetTimestamp() - sw) * 1000.0 / Stopwatch.Frequency;
+                        if (diagRead) Diag("ps-read-end", ("layer", layer.Key), ("ms", ms.ToString("0.0")), ("f", f is not null), ("pts", f?.PtsUs ?? 0), ("arr", f?.ArraySize ?? 0), ("sub", f?.SubresourceIndex ?? 0));
                         _decodeLatencyMs.Enqueue(ms);
                         lastDidWork = true;
                         if (f is null)
@@ -343,7 +349,7 @@ public sealed class PlaybackSession : IDisposable
                             {
                                 if (_seekDecodeStartTicks == 0) _seekDecodeStartTicks = Stopwatch.GetTimestamp();
                                 if (_seekDroppedFrames == 0) _seekFirstDropPtsUs = f.PtsUs;
-                                _seekDroppedFrames++;
+                                Interlocked.Increment(ref _seekDroppedFrames);
                                 _seekDropMs = (Stopwatch.GetTimestamp() - _seekDecodeStartTicks) * 1000.0 / Stopwatch.Frequency;
                                 if ((EngineSessionState)_stateInt == EngineSessionState.Buffering && !_seeking && layer.Shown is null)
                                 {
@@ -460,7 +466,7 @@ public sealed class PlaybackSession : IDisposable
         }
         if (state == EngineSessionState.Buffering)
         {
-            if (!IsBuffered()) return;
+            if (!IsBuffered()) { DiagBuffering(); return; }
             var target = _bufferTargetUs;
             _clock.Seek(target);
             BufferReadyMs = (Stopwatch.GetTimestamp() - _playStartTicks) * 1000.0 / Stopwatch.Frequency;
@@ -501,6 +507,26 @@ public sealed class PlaybackSession : IDisposable
                 if (!l.Eos && l.Frames.Count < _prebufferFrames) return false;
             return true;
         }
+    }
+
+    private long _diagBufferLastTicks;
+    private long _diagReads;
+
+    /// <summary>临时诊断（LITECUT_PB_DIAG）·多图层长缓冲：每 0.5 s 打一次各层队列/解码器/错误状态。</summary>
+    private void DiagBuffering()
+    {
+        if (!DiagOn) return;
+        long now = Stopwatch.GetTimestamp();
+        if (now - _diagBufferLastTicks < Stopwatch.Frequency / 2) return;
+        _diagBufferLastTicks = now;
+        string detail;
+        lock (_gate)
+        {
+            detail = string.Join("|", _layers.Select(l =>
+                $"{l.Key}:{(l.Decoder is null ? "nodec" : "dec")}:{l.Frames.Count}:{(l.Eos ? "EOS" : "live")}:{(l.Shown is null ? 0 : 1)}:{(l.Error is null ? "" : l.Error.Replace('|', '/'))}"));
+        }
+        Diag("ps-buffering", ("target", _bufferTargetUs), ("layers", detail), ("decoded", Interlocked.Read(ref _decoded)),
+            ("dropped", _seekDroppedFrames), ("seeking", _seeking), ("last", LastError ?? ""));
     }
 
     private void ApplySeek()
@@ -820,8 +846,10 @@ public sealed class PlaybackSession : IDisposable
             };
         }
         // 事件在锁外触发：Present 会切到 UI 线程（EnsureSizeOnUi），锁内触发可能死锁。
+        if (DiagOn) Diag("ps-emit-begin", ("tl", timelineUs), ("layers", scene.Layers.Count));
         try { ScenePresented?.Invoke(scene); }
         catch (Exception ex) { LastError = "ScenePresented: " + ex.Message; }
+        if (DiagOn) Diag("ps-emit-end", ("tl", timelineUs));
     }
 
     // ---------------- dispose ----------------
