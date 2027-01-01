@@ -36,7 +36,7 @@ public sealed class PlaybackSession : IDisposable
     private readonly int _prebufferFrames;
     private readonly object _gate = new();
     private readonly object _codecGate = new();
-    private readonly QpcClock _clock = new();
+    private readonly ISessionClock _clock;
     private readonly PlaybackScheduler _scheduler = new();
     private readonly List<Layer> _layers = new();
     private readonly Thread _decodeThread, _tickThread;
@@ -61,6 +61,7 @@ public sealed class PlaybackSession : IDisposable
     private long _lateTotal;
     private long _seekCount;
     private long _lastPresentedTicks;
+    private long _lastPresentLagUs;
     private long _gapCount;
     private long _stallCount;
     private long _stallTotalUs;
@@ -94,6 +95,8 @@ public sealed class PlaybackSession : IDisposable
     public int PrebufferFrames => _prebufferFrames;
     public double[] DecodeLatencyMs => _decodeLatencyMs.ToArray();
     public double[] PresentLagMs { get { lock (_presentLagMs) return _presentLagMs.ToArray(); } }
+    /// <summary>最近一次换帧的呈现提前量：调度时刻 now − 该帧 session PTS（µs）。负值=提前上屏。</summary>
+    public long LastPresentLagUs => Interlocked.Read(ref _lastPresentLagUs);
     public double[] SeekLatencyMs { get { lock (_seekLatencyMs) return _seekLatencyMs.ToArray(); } }
 
     /// <summary>最近一次 MF 定位的分段耗时（诊断用）。</summary>
@@ -115,6 +118,8 @@ public sealed class PlaybackSession : IDisposable
     public double StallTotalMs => Interlocked.Read(ref _stallTotalUs) / 1000.0;
     public double MaxGapMs => Interlocked.Read(ref _maxGapUs) / 1000.0;
     public long ClockPositionUs { get { try { return _clock.PositionUs; } catch { return -1; } } }
+    /// <summary>当前驱动走带的时钟类型：qpc（无音频/QPC）或 wasapi（音频主时钟）。</summary>
+    public string ClockKind => _clock.Kind;
     public int PendingQueueFrames { get { lock (_gate) return _layers.Sum(l => l.Frames.Count); } }
     public int HeldShownFrames { get { lock (_gate) return _layers.Count(l => l.Shown != null); } }
 
@@ -133,11 +138,12 @@ public sealed class PlaybackSession : IDisposable
     /// </summary>
     public event Action<PlaybackClip, VideoFrame>? FramePresented;
 
-    public PlaybackSession(GpuDevice gpu, PlaybackSnapshot snapshot, string? ffmpegPath = null, int queueDepth = 12, int prebufferFrames = 8)
+    public PlaybackSession(GpuDevice gpu, PlaybackSnapshot snapshot, string? ffmpegPath = null, int queueDepth = 12, int prebufferFrames = 8, ISessionClock? clock = null)
     {
         _gpu = gpu ?? throw new ArgumentNullException(nameof(gpu));
         _snapshot = snapshot ?? throw new ArgumentNullException(nameof(snapshot));
         _ffmpegPath = ffmpegPath;
+        _clock = clock ?? new QpcClock();
         if (queueDepth <= 0) throw new ArgumentOutOfRangeException(nameof(queueDepth));
         _capacity = queueDepth;
         _prebufferFrames = Math.Min(Math.Max(1, prebufferFrames), queueDepth);
@@ -556,7 +562,9 @@ public sealed class PlaybackSession : IDisposable
                 var stamps = new FrameStamp[l.Frames.Count];
                 for (int i = 0; i < stamps.Length; i++)
                     stamps[i] = new FrameStamp(l.Frames[i].SessionPtsUs, l.Frames[i].DurationUs > 0 ? l.Frames[i].DurationUs : l.FrameDurUs);
-                inputs.Add(new SchedulerLayerInput { LayerKey = l.Key, Queue = stamps, HalfFrameUs = halfFrameUs });
+                // 候选容差取该层素材自己的半个展示帧（60 fps 素材配 30 fps 序列时不能拿序列的半帧 16.7 ms 提前切帧）。
+                long layerHalf = l.FrameDurUs > 0 ? l.FrameDurUs / 2 : 0;
+                inputs.Add(new SchedulerLayerInput { LayerKey = l.Key, Queue = stamps, HalfFrameUs = layerHalf > 0 ? layerHalf : halfFrameUs });
             }
         }
         if (inputs.Count == 0) return;
@@ -605,6 +613,7 @@ public sealed class PlaybackSession : IDisposable
                         _lastPresentedTicks = nowTicks;
                         double lagMs = (nowUs - candidate.SessionPtsUs) / 1000.0;
                         _presentLagMs.Add(lagMs);
+                        Interlocked.Exchange(ref _lastPresentLagUs, nowUs - candidate.SessionPtsUs);
                         if (!_firstFrameReported)
                         {
                             _firstFrameReported = true;

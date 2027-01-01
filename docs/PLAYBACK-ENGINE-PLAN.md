@@ -413,3 +413,14 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
 - **未变项**：音频仍为旧 waveOut 喂流（M4 换 WASAPI 主时钟）；暂停/脱机/图片/文字/多轨预览仍走旧 WPF 路径（M5 统一）；A5 seek 延迟口径与两段式定位留待后续（同 §18 结论）。`LITECUT_PLAYBACK_ENGINE=legacy` 旧路径兜底可用；`LITECUT_TRACE_PRESENT=<csv>` 为诊断开关（仅排查用）。
 - **构建/测试**：App Release 0 警告 0 错误；`dotnet run --project tests\LiteCut.Tests\LiteCut.Tests.csproj -c Release --no-build` 127/127 通过。
 - 结论：**M3 通过（单视频层端到端）**；下一步 M4（AudioPipe / WasapiAudioSink / 音频主时钟）。
+
+## 20. M4 验证结果（2027-01-01）
+
+证据：`.out\evidence\playback-engine\m4.md` + `m4\*.jsonl|csv|txt`。代码：`src\LiteCut.App\Playback\Engine\AudioPipe.cs`、`WasapiAudio.cs`（WasapiAudioSink + WasapiAudioClock）、`PlaybackClock.cs`（`ISessionClock`）、`PlaybackSession.cs`（注入 `ISessionClock` / 按层半帧容差 / `LastPresentLagUs`）、`SequenceComposition.cs`（`padSilence` / `HasAudioContent`）、`PlaybackController.cs`（音频接线）、`PlaybackBench`（`--mode audio`）。
+
+- **WASAPI 主时钟打通**：`--mode audio` nana 12 s（audio5）：`clockKind=wasapi`、48 kHz/2ch/float、buffer 1056 帧、IAudioClock 频率 384000；clock 到 12 s 后 Ended；presented 917 / decoded 926 / stalls 2 / maxGap 28.2 ms；seek 重建后 `underrunFrames=2496`（仅 Prime 窗口）、`seekErrorUs=945`、`seekAppliedMs=649`、`sessionCount=2`；暂停保持 3.2 ms、续播跳变 0。踩坑：① IAudioClock 位置单位是 `GetFrequency()` 计数（本机 384000），不是采样帧；② seek 必须连 AudioPipe 一起重建，否则旧流错位（audio4 欠载 161952 帧）。
+- **A3 音画差（通过）**：nana audio5 `lagAbsP50 6.4 / P99 8.3 / Max 8.3 ms`（≤½ 帧 = 8.33 ms）；真机窗口 nana 4K60 m4b：`clock=wasapi audio=mix underrunFrames=0 decoded=781 presented=769 dropped=0 superseded=1 firstFrameMs=80.7 bufferMs=60.4 stalls=2 maxGap 73.7 ms`，逐帧 trace 769 行 `|lag|` 均值 6.45 ms、p99 8.29、max 8.333 ms、pos 单调、PTS 严格递增。另一次 13.2 s（m4）：decoded 806 / presented 796 / underrun 0 / clock=wasapi。
+- **10 分钟（600 s）**：`drift-silence-600s` Ended、presented 36001、underrun 1920（0.04 s）、clock 600.000 s；全程 `|lag|` p50 6.3 / P99 8.3 / max 11.4 ms（< 1 帧），**音画差无累积漂移（通过）**。备注：本机媒体时钟（WASAPI 设备位置）相对 QPC 墙钟 600 s 少走 ≈0.48 s（0.08%；约 8 次 30–50 ms 整机调度卡顿，当时用户正播 B 站视频；clock/wall 斜率 0.999229），不是 A-V 脱锁；但采样断档时 `maxExtrapolationUs=60 ms` 的外推会先超前再回退 ~30 ms，待收紧到 ~1 个采样周期后复测。
+- **边界**：44.1 kHz 源（AAC 44.1k 静音 → aresample 48k）：`clockKind=wasapi`、Ended、lag max 16.7 ms（30 fps ½ 帧）、seekErr 278 µs，通过；无音轨（`--mode session`，QPC 时钟）presented 240、dropped 0、superseded 0，通过。**空隙静音、静音轨、丢失设备未做专门用例（未计通过）**。
+- **构建/测试**：App、PlaybackBench Release 0 警告 0 错误；127/127 通过（未新增单测）。
+- 结论：**M4 主体通过（WASAPI 音频主时钟接入，A3 音画差达标）**；未验证的空隙静音/静音轨/丢失设备与 `maxExtrapolationUs` 收紧待收尾或 M5 处理；下一步 M5（全图层 GPU 合成与统一预览）。

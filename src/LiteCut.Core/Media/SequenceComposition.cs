@@ -86,8 +86,9 @@ public static class SequenceComposition
     /// <summary>
     /// 构造 [fromUs, toUs) 窗口内所有音频剪辑的混音计划；无音频时返回 null（静音）。
     /// 视频轨上的剪辑只有在素材含音频且未静音时参与混音（分离音频后原剪辑置静音）。
+    /// padSilence=true 且给了 toUs 时在混音末尾补静音到窗口长度（原生引擎音频主时钟要求行长与窗口一致）。
     /// </summary>
-    public static AudioMixPlan? BuildAudioMix(ProjectDocument document, long fromUs, long? toUs = null)
+    public static AudioMixPlan? BuildAudioMix(ProjectDocument document, long fromUs, long? toUs = null, bool padSilence = false)
     {
         var windowEnd = toUs ?? document.Tracks.SelectMany(t => t.Clips).Select(c => c.End).DefaultIfEmpty(0).Max();
         if (windowEnd <= fromUs) return null;
@@ -136,9 +137,36 @@ public static class SequenceComposition
 
         var mixed = string.Join(";", chains) + ";" +
                     string.Join("", Enumerable.Range(0, index).Select(i => $"[a{i}]")) +
-                    $"amix=inputs={index}:duration=longest:normalize=0,alimiter=limit=0.95[mix]";
+                    $"amix=inputs={index}:duration=longest:normalize=0,alimiter=limit=0.95";
+        if (padSilence && toUs.HasValue)
+            mixed += $",apad=whole_dur={((windowEnd - fromUs) / 1_000_000.0).ToString("0.######", CultureInfo.InvariantCulture)}";
+        mixed += "[mix]";
 
         return new AudioMixPlan { InputArguments = inputs, FilterComplex = mixed };
+    }
+
+    /// <summary>
+    /// 窗口内是否有「含音频轨」的剪辑——不论静音、分离或音量。原生引擎用它区分：
+    /// 有音频轨（哪怕静音）→ 设备照常输出静音流、时钟照走；完全没有 → QPC 走带。
+    /// </summary>
+    public static bool HasAudioContent(ProjectDocument document, long fromUs, long? toUs = null)
+    {
+        var windowEnd = toUs ?? document.Tracks.SelectMany(t => t.Clips).Select(c => c.End).DefaultIfEmpty(0).Max();
+        if (windowEnd <= fromUs) return false;
+        foreach (var track in document.Tracks)
+        {
+            foreach (var clip in track.Clips)
+            {
+                if (clip.DurationUs <= 0) continue;
+                if (clip.StartUs >= windowEnd || clip.End <= fromUs) continue;
+                if (clip.Kind is ClipKind.Text or ClipKind.Image) continue;
+                var asset = document.Assets.FirstOrDefault(a => a.Id == clip.AssetId);
+                if (asset is null || asset.Status != AssetStatus.Online || asset.Kind == AssetKind.Image) continue;
+                if (!asset.HasAudio) continue;
+                return true;
+            }
+        }
+        return false;
     }
 
     private static string Seconds(long us) =>

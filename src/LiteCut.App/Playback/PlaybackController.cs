@@ -3,6 +3,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using LiteCut.App.Playback.Engine;
 using LiteCut.Core.Config;
+using LiteCut.Core.Media;
 using LiteCut.Core.Model;
 using LiteCut.Core.Playback;
 using LiteCut.Media;
@@ -46,6 +47,8 @@ public sealed class PlaybackController : IDisposable
     private bool _nativeFailed;
     private string _nativeError = "";
     private string? _nativeClipId;
+    private AudioPipe? _nativePipe;
+    private WasapiAudioClock? _nativeClock;
     private long _nativeSessionFromUs;
     private long _nativeRequestedFromUs;
     private volatile bool _nativePresentFailed;
@@ -71,7 +74,7 @@ public sealed class PlaybackController : IDisposable
                 if (!string.IsNullOrEmpty(path))
                 {
                     _traceWriter = new System.IO.StreamWriter(path, append: false) { AutoFlush = true };
-                    _traceWriter.WriteLine("t_ms,pos_us,frame_session_us,frame_src_pts_us,w,h,clip,sub,sig");
+                    _traceWriter.WriteLine("t_ms,pos_us,frame_session_us,frame_src_pts_us,w,h,clip,sub,sig,present_lag_us");
                 }
             }
             catch { _traceFailed = true; }
@@ -107,15 +110,24 @@ public sealed class PlaybackController : IDisposable
 
     public string? AudioError { get; private set; }
 
-    public bool AudioStarted => _audio is not null;
+    public bool AudioStarted => _audio is not null || (_nativePipe is not null && _engine is not null);
 
     /// <summary>本次播放投喂 PCM 的峰值（0..1）；用于日志自证不是静音流。</summary>
-    public double AudioPeak => _audio?.Peak ?? _lastPeak;
+    public double AudioPeak => _audio?.Peak ?? _nativePipe?.Peak ?? _lastPeak;
 
     /// <summary>音频设备自打开起已播放的时长（微秒）；用于播放停止日志。</summary>
-    public long AudioPositionUs => _audio?.PositionUs ?? _lastAudioPos;
+    public long AudioPositionUs => _audio?.PositionUs ?? (_engine is not null ? _engine.ClockPositionUs : _lastAudioPos);
 
-    public string AudioLastError => _audio?.LastError ?? _lastAudioError;
+    public string AudioLastError
+    {
+        get
+        {
+            if (_audio is not null) return _audio.LastError;
+            if (_nativeClock is not null && _nativeClock.LastError.Length > 0) return _nativeClock.LastError;
+            if (_nativePipe is not null && _nativePipe.LastError.Length > 0) return _nativePipe.LastError;
+            return _lastAudioError;
+        }
+    }
 
     // ---------------- 原生引擎的对外状态（MainWindow 读） ----------------
 
@@ -135,7 +147,8 @@ public sealed class PlaybackController : IDisposable
         {
             var eng = _engine;
             if (eng is null) return "inactive";
-            return $"backend={eng.BackendSummary} decoded={eng.DecodedFrames} presented={eng.PresentedFrames} dropped={eng.DroppedPolicy} superseded={eng.Superseded} " +
+            return $"backend={eng.BackendSummary} clock={eng.ClockKind} audio={(_nativePipe is null ? "none" : _nativePipe.IsSilence ? "silence" : "mix")} underrunFrames={_nativeClock?.UnderrunFrames ?? 0} decoded={eng.DecodedFrames} presented={eng.PresentedFrames} dropped={eng.DroppedPolicy} superseded={eng.Superseded} " +
+                   $"peak={(_nativePipe?.Peak ?? 0):0.000} " +
                    $"firstFrameMs={eng.FirstFrameMs?.ToString("0.0") ?? "-"} bufferMs={eng.BufferReadyMs?.ToString("0.0") ?? "-"} stalls={eng.StallCount} maxGapMs={eng.MaxGapMs:0.0} " +
                    $"blits={_compositor?.BlittedFrames ?? 0} vpBuilds={_compositor?.ProcessorBuilds ?? 0} lastBlitMs={_compositor?.LastBlitMs ?? 0:0.00} lastSyncMs={_compositor?.LastSyncMs ?? 0:0.00} " +
                    $"presented9={_presenter?.PresentedFrames ?? 0} err={eng.LastError ?? ""}";
@@ -199,6 +212,27 @@ public sealed class PlaybackController : IDisposable
         _startUs = fromUs;
         _endUs = end;
         PositionUs = fromUs;
+
+        bool native = _nativeRequested && !_nativeFailed && _gpu is not null && _presenter is not null && _compositor is not null;
+        if (native)
+        {
+            // 原生引擎接管声音（WASAPI 音频主时钟 + AudioPipe 混音）；只有原生没起来时才回旧 AudioPlayer。
+            AudioError = null;
+            State = PlaybackState.Starting;
+            _clock.Restart();
+            _timer.Start();
+            try { StartOrResumeNative(fromUs, end); }
+            catch (Exception ex) { FailNative("start", ex); }
+            if (_engine is null)
+            {
+                _audio = AudioPlayer.TryStart(_document, fromUs, _ffmpeg, out var fallbackError);
+                AudioError = fallbackError;
+                if (fallbackError is not null && fallbackError != "ffmpeg-missing") State = PlaybackState.Error;
+            }
+            StateChanged?.Invoke();
+            return;
+        }
+
         _audio = AudioPlayer.TryStart(_document, fromUs, _ffmpeg, out var error);
         AudioError = error;
         if (error is not null && error != "ffmpeg-missing")
@@ -211,18 +245,6 @@ public sealed class PlaybackController : IDisposable
         }
         _clock.Restart();
         _timer.Start();
-
-        if (_nativeRequested && !_nativeFailed && _gpu is not null && _presenter is not null && _compositor is not null)
-        {
-            try
-            {
-                StartOrResumeNative(fromUs, end);
-            }
-            catch (Exception ex)
-            {
-                FailNative("start", ex);
-            }
-        }
         StateChanged?.Invoke();
     }
 
@@ -321,11 +343,57 @@ public sealed class PlaybackController : IDisposable
         DisposeEngine();
         var document = _document ?? throw new InvalidOperationException("no document");
         var snap = PlaybackSnapshot.Compile(document, _prefs, _proxiesDir, fromUs, endUs);
-        var eng = new PlaybackSession(_gpu!, snap, _ffmpeg, queueDepth: 12, prebufferFrames: 8);
+
+        // ---- M4：音频主时钟（WASAPI 共享模式事件驱动 + ffmpeg 混音管线）----
+        ISessionClock? clock = null;
+        AudioPipe? pipe = null;
+        if (SequenceComposition.HasAudioContent(document, fromUs, endUs))
+        {
+            try
+            {
+                var plan = SequenceComposition.BuildAudioMix(document, fromUs, endUs, padSilence: true);
+                if (plan is null)
+                {
+                    pipe = AudioPipe.CreateSilence();
+                }
+                else
+                {
+                    pipe = AudioPipe.Start(_ffmpeg, plan, out var perr);
+                    if (pipe is null) LiteCut.App.App.Log.Warn("native-audio-failed", ("error", perr ?? ""));
+                }
+            }
+            catch (Exception ex)
+            {
+                LiteCut.App.App.Log.Warn("native-audio-failed", ("error", ex.Message));
+                try { pipe?.Dispose(); } catch { }
+                pipe = null;
+            }
+            if (pipe is not null)
+            {
+                var w = WasapiAudioClock.TryCreate(pipe, out var werr);
+                if (w is not null) clock = w;
+                else
+                {
+                    LiteCut.App.App.Log.Warn("native-audio-unavailable", ("error", werr ?? ""));
+                    try { pipe.Dispose(); } catch { }
+                    pipe = null;
+                }
+            }
+            if (clock is null)
+            {
+                // 计划 §4.2：WASAPI 初始化失败 → 退回现有 waveOut（旧 AudioPlayer 仍作主时钟）；
+                // 旧 AudioPlayer 也起不来时由它自己转 QPC + 视频无声。抛出让 Play() 的 catch → FailNative("start", ex)。
+                throw new InvalidOperationException("audio clock unavailable -> waveOut fallback");
+            }
+        }
+
+        var eng = new PlaybackSession(_gpu!, snap, _ffmpeg, queueDepth: 12, prebufferFrames: 8, clock);
         if (_frameHandler is null) _frameHandler = OnEngineFrame;
         eng.FramePresented += _frameHandler;
         _snapshot = snap;
         _engine = eng;
+        _nativePipe = pipe;
+        _nativeClock = clock as WasapiAudioClock;
         _nativeSessionFromUs = fromUs;
         _nativeRequestedFromUs = fromUs;
         Volatile.Write(ref _nativeClipId, null);
@@ -334,7 +402,8 @@ public sealed class PlaybackController : IDisposable
         _nativeStateSinceTicks = Stopwatch.GetTimestamp();
         LiteCut.App.App.Log.Info("native-engine-start", ("fromUs", fromUs), ("endUs", endUs), ("hw", _gpu!.HasHardwareDecoder),
             ("layers", snap.VideoTracks.Count(t => t.Clips.Any(c => c.IsOnline && !c.IsText && !c.IsImage && !string.IsNullOrEmpty(c.AssetPath)))),
-            ("queue", 12), ("prebuffer", 8));
+            ("queue", 12), ("prebuffer", 8), ("clock", eng.ClockKind),
+            ("audio", pipe is null ? "none" : pipe.IsSilence ? "silence" : "mix"));
         eng.Play();
     }
 
@@ -366,7 +435,7 @@ public sealed class PlaybackController : IDisposable
         if (!_traceFailed)
         {
             double tMs = (Stopwatch.GetTimestamp() - _traceOriginTicks) * 1000.0 / Stopwatch.Frequency;
-            TraceLine($"{tMs:0.000},{_nativeSessionFromUs + Math.Max(0, _engine?.ClockPositionUs ?? 0)},{frame.SessionPtsUs},{frame.PtsUs},{w},{h},{clip.ClipId},{frame.SubresourceIndex},{compositor.LastSignature:0.00}");
+            TraceLine($"{tMs:0.000},{_nativeSessionFromUs + Math.Max(0, _engine?.ClockPositionUs ?? 0)},{frame.SessionPtsUs},{frame.PtsUs},{w},{h},{clip.ClipId},{frame.SubresourceIndex},{compositor.LastSignature:0.00},{_engine?.LastPresentLagUs ?? 0}");
         }
     }
 
@@ -446,6 +515,11 @@ public sealed class PlaybackController : IDisposable
         DisposeEngine();
         if (!IsActive) return;
         // 旧路径回退：时钟清零、继续从 _startUs 走
+        if (_audio is null && _document is not null)
+        {
+            _audio = AudioPlayer.TryStart(_document, _startUs, _ffmpeg, out var err);
+            AudioError = err;
+        }
         _clock.Restart();
         State = PlaybackState.Starting;
         _timer.Start();
@@ -462,6 +536,10 @@ public sealed class PlaybackController : IDisposable
         if (eng is null) return;
         try { if (_frameHandler is not null) eng.FramePresented -= _frameHandler; } catch { }
         try { eng.Dispose(); } catch { }
+        try { _nativeClock?.Dispose(); } catch { }
+        _nativeClock = null;
+        try { _nativePipe?.Dispose(); } catch { }
+        _nativePipe = null;
     }
 
     private void ReleaseNativeObjects()

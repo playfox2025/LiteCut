@@ -42,7 +42,7 @@ internal static class Program
         }
         if (file is null)
         {
-            Console.Error.WriteLine("usage: --file <path> [--mode decode|session|seek] [--decoder auto|mf-hw|mf-sw|ffmpeg] [--frames N] [--seconds S] [--seeks N] [--out jsonl] [--label name] [--ffmpeg path] [--force-ffmpeg]");
+            Console.Error.WriteLine("usage: --file <path> [--mode decode|session|seek|audio] [--decoder auto|mf-hw|mf-sw|ffmpeg] [--frames N] [--seconds S] [--seeks N] [--out jsonl] [--label name] [--ffmpeg path] [--force-ffmpeg]");
             return 2;
         }
         ffmpeg ??= Path.Combine(AppContext.BaseDirectory, "tools", "ffmpeg", "ffmpeg.exe");
@@ -88,6 +88,7 @@ internal static class Program
             else if (mode == "content") ContentCheck.Run(gpu, file, ffmpeg, decoder, contentDir ?? Path.Combine(".", "content"), frames, 12, result);
             else if (mode == "decode") RunDecode(gpu, file, ffmpeg, decoder, frames, result, probe.Fps);
             else if (mode == "seek") RunSeek(gpu, file, ffmpeg, probe, fn, fd, seconds, decoder, seekCount, result);
+            else if (mode == "audio") RunAudio(gpu, file, ffmpeg, probe, fn, fd, seconds, decoder, result, tracePath);
             else RunSession(gpu, file, ffmpeg, probe, fn, fd, seconds, decoder, result, tracePath);
         }
         catch (Exception ex)
@@ -175,9 +176,9 @@ internal static class Program
     }
 
     /// <summary>把单素材文档 → 快照 的组装（session/seek 共用）。</summary>
-    private static PlaybackSnapshot BuildSnapshot(string file, MediaInfo probe, int fn, int fd, double seconds, Dictionary<string, object?> r)
+    private static PlaybackSnapshot BuildSnapshot(string file, MediaInfo probe, int fn, int fd, double seconds, Dictionary<string, object?> r, out ProjectDocument doc)
     {
-        var doc = ProjectDocument.CreateNew(Path.GetFileName(file));
+        doc = ProjectDocument.CreateNew(Path.GetFileName(file));
         doc.Sequence.Width = probe.Width;
         doc.Sequence.Height = probe.Height;
         doc.Sequence.FpsNum = fn;
@@ -219,7 +220,7 @@ internal static class Program
 
     private static void RunSession(GpuDevice gpu, string file, string ffmpeg, MediaInfo probe, int fn, int fd, double seconds, string decoder, Dictionary<string, object?> r, string? tracePath = null)
     {
-        var snap = BuildSnapshot(file, probe, fn, fd, seconds, r);
+        var snap = BuildSnapshot(file, probe, fn, fd, seconds, r, out _);
         var sw = Stopwatch.StartNew();
         using var session = new PlaybackSession(gpu, snap, ffmpeg, queueDepth: 12, prebufferFrames: 8) { DecoderOverride = OverrideOf(decoder) };
         var trace = tracePath is null ? null : new List<string>(capacity: 4096);
@@ -312,7 +313,7 @@ internal static class Program
     /// <summary>100 次 seek 压力：每轮等一帧上屏，记录延迟；前后对比进程句柄与内存，看有没有泄漏。</summary>
     private static void RunSeek(GpuDevice gpu, string file, string ffmpeg, MediaInfo probe, int fn, int fd, double seconds, string decoder, int count, Dictionary<string, object?> r)
     {
-        var snap = BuildSnapshot(file, probe, fn, fd, seconds, r);
+        var snap = BuildSnapshot(file, probe, fn, fd, seconds, r, out _);
         var proc = Process.GetCurrentProcess();
         proc.Refresh();
         long h0 = proc.HandleCount, m0 = proc.PrivateMemorySize64;
@@ -399,5 +400,175 @@ internal static class Program
         r["droppedPolicy"] = session.DroppedPolicy;
         r["superseded"] = session.Superseded;
         Console.Error.WriteLine($"[seek] done {good.Length}/{count}, p50={r.GetValueOrDefault("seekP50Ms")} p95={r.GetValueOrDefault("seekP95Ms")} max={r.GetValueOrDefault("seekMaxMs")} handles {h0}->{h1} mem {r["privateMbBefore"]}->{r["privateMbAfter"]}MB");
+    }
+
+    /// <summary>M4：WASAPI 音频主时钟验证 —— 走带推进、暂停冻结、恢复不跳、seek 重定位、欠载与峰值。</summary>
+    private static void RunAudio(GpuDevice gpu, string file, string ffmpeg, MediaInfo probe, int fn, int fd, double seconds, string decoder, Dictionary<string, object?> r, string? tracePath = null)
+    {
+        var snap = BuildSnapshot(file, probe, fn, fd, seconds, r, out var doc);
+        long endUs = (long)(seconds * 1_000_000);
+        r["hasAudio"] = probe.HasAudio;
+        if (!SequenceComposition.HasAudioContent(doc, 0, endUs))
+        {
+            r["error"] = "asset has no audio content";
+            return;
+        }
+        string? wasapiDebugPath = Environment.GetEnvironmentVariable("LITECUT_TRACE_WASAPI");
+        if (!string.IsNullOrEmpty(wasapiDebugPath)) WasapiAudioClock.DebugOn = true;
+
+        // 起一段（重新）会话：混音窗口 [fromUs, endUs)、WASAPI 时钟、PlaybackSession。
+        // App 的 seek 走 Play(us)：整段重建（音频管道按新起点重新混音/预缓冲），bench 照此口径。
+        (AudioPipe? pipe, WasapiAudioClock? clock, PlaybackSession? session, string? err) StartFrom(long fromUs, PlaybackSnapshot s)
+        {
+            AudioPipe? p = null; WasapiAudioClock? c = null; PlaybackSession? ses = null;
+            try
+            {
+                var plan = SequenceComposition.BuildAudioMix(doc, fromUs, endUs, padSilence: true);
+                if (plan is null) p = AudioPipe.CreateSilence();
+                else
+                {
+                    p = AudioPipe.Start(ffmpeg, plan, out var perr);
+                    if (p is null) return (null, null, null, "audio pipe start failed: " + perr);
+                }
+                c = WasapiAudioClock.TryCreate(p, out var werr);
+                if (c is null) { p.Dispose(); return (null, null, null, "wasapi: " + werr); }
+                ses = new PlaybackSession(gpu, s, ffmpeg, queueDepth: 12, prebufferFrames: 8, c) { DecoderOverride = OverrideOf(decoder) };
+                return (p, c, ses, null);
+            }
+            catch (Exception ex)
+            {
+                try { ses?.Dispose(); } catch { }
+                try { c?.Dispose(); } catch { }
+                try { p?.Dispose(); } catch { }
+                return (null, null, null, ex.Message);
+            }
+        }
+
+        var first = StartFrom(0, snap);
+        if (first.session is null || first.clock is null || first.pipe is null) { r["error"] = first.err ?? "audio start failed"; return; }
+        var pipe = first.pipe;
+        var clock = first.clock;
+        var session = first.session;
+        r["clockKind"] = clock.Kind;
+        r["audioSampleRate"] = clock.SampleRate;
+        r["audioClockFrequency"] = clock.ClockFrequency;
+        r["audioBufferFrames"] = clock.BufferFrames;
+
+        var sw = Stopwatch.StartNew();
+        var trace = tracePath is null ? null : new List<string> { "wallMs,clockUs,state,presented,underrunFrames,writtenMs,peak" };
+        session.Play();
+        double pauseAt = 2500, seekAt = 5000;
+        bool didPause = false, didResume = false, didSeek = false, seekObserved = false;
+        long frozenAtPause = 0, frozenBeforeResume = 0, afterResumeClock = 0, afterSeekClock = 0;
+        long seekTargetUs = 1_000_000;
+        long phaseFromUs = 0;      // 当前这段会话在序列时间轴上的起点
+        long underrunTotal = 0, realFramesTotal = 0;
+        long presentedTotal = 0, decodedTotal = 0;
+        double pauseWall = 0, lastSampleMs = -1, seekWall = 0, seekAppliedMs = 0;
+        while (sw.Elapsed.TotalSeconds < seconds + 10)
+        {
+            Thread.Sleep(5);
+            double w = sw.Elapsed.TotalMilliseconds;
+            if (session.State == EngineSessionState.Ended) break;
+            if (session.LastError != null && session.DecodedFrames == 0 && sw.Elapsed.TotalSeconds > 4) break;
+            if (trace is not null && w - lastSampleMs >= 40)
+            {
+                lastSampleMs = w;
+                lock (trace) trace.Add($"{w.ToString("0.0", CultureInfo.InvariantCulture)},{phaseFromUs + session.ClockPositionUs},{session.State},{session.PresentedFrames},{underrunTotal + clock.UnderrunFrames},{(pipe.WrittenBytes * 1000.0 / AudioPipe.BytesPerSecond).ToString("0.0", CultureInfo.InvariantCulture)},{pipe.Peak.ToString("0.000", CultureInfo.InvariantCulture)}");
+            }
+            if (!didPause && w >= pauseAt)
+            {
+                didPause = true;
+                frozenAtPause = session.ClockPositionUs;
+                session.Pause();
+                pauseWall = sw.Elapsed.TotalMilliseconds;
+            }
+            if (didPause && !didResume && sw.Elapsed.TotalMilliseconds - pauseWall >= 500)
+            {
+                didResume = true;
+                frozenBeforeResume = session.ClockPositionUs;
+                session.Play();
+                afterResumeClock = session.ClockPositionUs;
+            }
+            if (didResume && !didSeek && w >= seekAt)
+            {
+                didSeek = true;
+                seekWall = sw.Elapsed.TotalMilliseconds;
+                // seek = App 的 Play(us) 口径：旧会话/时钟/管道释放，按新起点重建（重新混音、重新预缓冲）。
+                underrunTotal += clock.UnderrunFrames;
+                realFramesTotal += clock.RealFrames;
+                presentedTotal += session.PresentedFrames;
+                decodedTotal += session.DecodedFrames;
+                try { session.Dispose(); } catch { }
+                try { clock.Dispose(); } catch { }
+                try { pipe.Dispose(); } catch { }
+                phaseFromUs = seekTargetUs;
+                var next = StartFrom(seekTargetUs, PlaybackSnapshot.Compile(doc, prefs: null, proxiesDir: null, fromUs: seekTargetUs, toUs: endUs));
+                if (next.session is null || next.clock is null || next.pipe is null) { r["error"] = "seek rebuild failed: " + (next.err ?? "?"); break; }
+                pipe = next.pipe;
+                clock = next.clock;
+                session = next.session;
+                session.Play();
+            }
+            if (didSeek && !seekObserved && session.State == EngineSessionState.Playing && sw.Elapsed.TotalMilliseconds - seekWall > 8)
+            {
+                seekObserved = true;
+                seekAppliedMs = sw.Elapsed.TotalMilliseconds - seekWall;
+                afterSeekClock = phaseFromUs + session.ClockPositionUs;
+            }
+        }
+        double wallTotal = sw.Elapsed.TotalMilliseconds;
+        Thread.Sleep(80);
+        r["state"] = session.State.ToString();
+        r["error"] = session.LastError;
+        r["decoderUsed"] = session.BackendSummary;
+        r["presented"] = presentedTotal + session.PresentedFrames;
+        r["decoded"] = decodedTotal + session.DecodedFrames;
+        r["stallCount"] = session.StallCount;
+        r["maxGapMs"] = Math.Round(session.MaxGapMs, 1);
+        r["wallMs"] = Math.Round(wallTotal, 1);
+        r["clockAtEndUs"] = phaseFromUs + session.ClockPositionUs;
+        r["underrunFrames"] = underrunTotal + clock.UnderrunFrames;
+        r["realFrames"] = realFramesTotal + clock.RealFrames;
+        r["sessionCount"] = didSeek ? 2 : 1;
+        r["peak"] = Math.Round(pipe.Peak, 4);
+        r["writtenMs"] = Math.Round(pipe.WrittenBytes * 1000.0 / AudioPipe.BytesPerSecond, 1);
+        var pipeError = pipe.LastError;
+        r["pipeError"] = pipeError.Length > 400 ? pipeError[..400] : pipeError;
+        r["frozenAtPauseUs"] = frozenAtPause;
+        r["frozenBeforeResumeUs"] = frozenBeforeResume;
+        r["pauseHoldDriftUs"] = frozenBeforeResume - frozenAtPause;
+        r["afterResumeClockUs"] = afterResumeClock;
+        r["resumeJumpUs"] = afterResumeClock - frozenBeforeResume;
+        r["afterSeekClockUs"] = afterSeekClock;
+        r["seekTargetUs"] = didSeek ? seekTargetUs : (long?)null;
+        r["seekErrorUs"] = seekObserved ? afterSeekClock - seekTargetUs : (long?)null;
+        r["seekAppliedMs"] = seekObserved ? Math.Round(seekAppliedMs, 0) : (double?)null;
+        r["didPause"] = didPause; r["didResume"] = didResume; r["didSeek"] = didSeek; r["seekObserved"] = seekObserved;
+        double[] lags = session.PresentLagMs;
+        if (lags.Length > 0) Percentiles(lags.Select(Math.Abs).ToArray(), r, "lagAbs", 1);
+        if (trace is not null)
+        {
+            lock (trace)
+            {
+                try { File.WriteAllLines(tracePath!, trace); } catch (Exception ex) { Console.Error.WriteLine("trace write failed: " + ex.Message); }
+                r["traceLines"] = trace.Count - 1;
+            }
+        }
+        Console.Error.WriteLine($"[audio] state={session.State} presented={r["presented"]} clockEnd={r["clockAtEndUs"]} wall={wallTotal:0} underrun={r["underrunFrames"]} peak={pipe.Peak:0.000} pauseDrift={r["pauseHoldDriftUs"]} resumeJump={r["resumeJumpUs"]} seekErr={r["seekErrorUs"]} seekAppliedMs={r["seekAppliedMs"]}");
+        if (!string.IsNullOrEmpty(wasapiDebugPath))
+        {
+            WasapiAudioClock.DebugOn = false;
+            try
+            {
+                var lines = WasapiAudioClock.DebugLog.ToArray();
+                File.WriteAllLines(wasapiDebugPath!, new[] { "nowTicks,sampledTicks,frames,sampleUs,extrap,resumeBase,resumeBaseline,pos,cap,running,freq" }.Concat(lines));
+                r["wasapiDebugLines"] = lines.Length;
+            }
+            catch (Exception ex) { Console.Error.WriteLine("wasapi debug write failed: " + ex.Message); }
+        }
+        try { session.Dispose(); } catch { }
+        clock.Dispose();
+        pipe.Dispose();
     }
 }

@@ -9,6 +9,25 @@ public interface IClock
     bool IsRunning { get; }
 }
 
+/// <summary>会话时钟控制面：引擎只通过这四个动作驱动时钟，QPC 与音频时钟都实现它。</summary>
+public interface ISessionClock : IClock
+{
+    /// <summary>时钟类型（"qpc" / "wasapi"），用于日志与摘要。</summary>
+    string Kind { get; }
+
+    /// <summary>从 startPositionUs 开始走。</summary>
+    void Start(long startPositionUs = 0);
+
+    /// <summary>暂停并保留位置；Resume 后继续。</summary>
+    void Pause();
+
+    /// <summary>从暂停位置继续。</summary>
+    void Resume();
+
+    /// <summary>改位置（未走时停在新位置）。</summary>
+    void Seek(long positionUs);
+}
+
 /// <summary>QPC 时钟的纯数学（可注入刻度与频率，便于单测）。</summary>
 public static class QpcClockMath
 {
@@ -28,7 +47,7 @@ public static class QpcClockMath
 /// 锚点外推的 QPC 时钟：Start 记录 (当前位置, 刻度)，运行中 PositionUs = 锚点位置 + 已流逝微秒。
 /// 暂停/拖动重建锚点；没有音频会话（纯静音、纯图片/文字）时由它驱动走带。
 /// </summary>
-public sealed class QpcClock : IClock
+public sealed class QpcClock : ISessionClock
 {
     private readonly Func<long> _nowTicks;
     private readonly long _frequency;
@@ -45,6 +64,7 @@ public sealed class QpcClock : IClock
 
     public bool IsRunning => _running;
     public long Frequency => _frequency;
+    public string Kind => "qpc";
 
     public long PositionUs
     {
