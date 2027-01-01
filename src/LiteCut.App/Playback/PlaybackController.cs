@@ -56,6 +56,7 @@ public sealed class PlaybackController : IDisposable
     private volatile bool _nativePresentFailed;
     private long _nativeStateSinceTicks;
     private PlaybackState _nativeLastMapped;
+    private long _statsLastTicks;
     private long _nativeBufferingWatchdogMs = 4000;
     private static bool DiagOn => Environment.GetEnvironmentVariable("LITECUT_PB_DIAG") is { Length: > 0 };
     private long _diagLastTicks;
@@ -218,6 +219,7 @@ public sealed class PlaybackController : IDisposable
         _startUs = fromUs;
         _endUs = end;
         PositionUs = fromUs;
+        _statsLastTicks = 0;
 
         bool native = _nativeRequested && !_nativeFailed && _gpu is not null && _presenter is not null && _compositor is not null;
         if (native)
@@ -576,6 +578,21 @@ public sealed class PlaybackController : IDisposable
             }
         }
         PositionUs = pos;
+        // M6：每 10 s 一条 playback-stats 汇总（presented/dropped/late/av-lag/clock/backend）。
+        if (st == EngineSessionState.Playing)
+        {
+            long nowStats = Stopwatch.GetTimestamp();
+            if (_statsLastTicks == 0) _statsLastTicks = nowStats;
+            else if (nowStats - _statsLastTicks >= Stopwatch.Frequency * 10)
+            {
+                _statsLastTicks = nowStats;
+                try
+                {
+                    LiteCut.App.App.Log.Info("playback-stats", ("pos", pos), ("lagUs", eng.LastPresentLagUs), ("summary", NativeSummary));
+                }
+                catch { /* 日志不可用时不影响播放 */ }
+            }
+        }
         if (DiagOn)
         {
             long nowDiag = Stopwatch.GetTimestamp();

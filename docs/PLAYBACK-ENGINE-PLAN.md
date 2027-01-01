@@ -444,3 +444,5 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
 - **未做（不计通过）**：预热点、后台任务让路、设备丢失/多显卡/旋转/VFR/10-bit 回退、`playback-stats`、`WriteableBitmap` 回退、空隙/离线/选框/HiDPI 专用对照、打包与 `Alpha_v0.9.3` 发布。
 - **未解异常**：多图层偶发长缓冲（multi2 ~10 s；本次第一跑 4.3 s 仍在缓冲时暂停 → 日志出现又一次 `playback-start` 而非 `playback-stop`，第二跑正常 1.4 s 缓冲）——未复现/未定位。
 - 结论：**M6 进行中，未完成；M0–M5 主体已交，M6 收尾项与测试版发布未做。**
+
+- 2027-01-01 22:03 `playback-stats` 落地：`PlaybackController.UpdateFromEngine` 在 Playing 时每 10 s 写一条 `playback-stats`（pos、lagUs、summary 与 native summary 同格式：backend/clock/audio/underrun/decoded/presented/dropped/superseded/peak/firstFrameMs/bufferMs/stalls/maxGapMs/sceneBlits/sceneLayers/presented9/err）。真机 nana 13 s 验证：22:03:17.895 输出一条 `playback-stats pos=9995784 lagUs=-8076 presented=600 dropped=0`，停止时 `native summary ... presented=792 dropped=0 stalls=2 maxGapMs=55.0 sceneBlits=792`；测试 127/127，App 0 警告。证据 `.out/evidence/playback-engine/m6/applog-playback-stats.log`。
