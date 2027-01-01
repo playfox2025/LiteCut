@@ -27,6 +27,8 @@ public sealed class PlaybackSession : IDisposable
         public bool Eos;
         public string? Error;
         public long FrameDurUs;
+        /// <summary>M6：原生解码帧未含容器旋转时要补的顺时针角度（0/90/180/270）。</summary>
+        public int RotationCwDegrees;
     }
 
     private readonly GpuDevice _gpu;
@@ -529,6 +531,7 @@ public sealed class PlaybackSession : IDisposable
                 Decoder = dec,
                 FrameDurUs = (long)Math.Round(fd * 1_000_000.0 / fn),
             };
+            layer.RotationCwDegrees = SourceRotationCw(c, dec);
             lock (_gate) _layers.Add(layer);
             BackendSummary = dec.Backend;
             CodedWidth = dec.CodedWidth;
@@ -563,6 +566,25 @@ public sealed class PlaybackSession : IDisposable
         }
         if (string.IsNullOrEmpty(_ffmpegPath)) throw new InvalidOperationException("没有可用的硬解，也没有配置 ffmpeg fallback");
         return new FfmpegPipeVideoDecoder(_gpu, clip.AssetPath!, _ffmpegPath);
+    }
+
+    /// <summary>
+    /// ffmpeg displaymatrix 口径（正角度 = 逆时针校正，autorotate 用 transpose=cclock）→ 顺时针角度（UV 旋转用）。
+    /// </summary>
+    internal static int NormalizeRotationCw(double displayRotationDeg)
+    {
+        if (double.IsNaN(displayRotationDeg) || double.IsInfinity(displayRotationDeg)) return 0;
+        int ccw = (int)(Math.Round(displayRotationDeg / 90.0) * 90) % 360;
+        if (ccw < 0) ccw += 360;
+        return (360 - ccw) % 360;
+    }
+
+    /// <summary>M6：只有 MF 路径（解码帧未自动旋转、且不是 ffmpeg 转出的代理）需要由合成器补旋转。</summary>
+    private static int SourceRotationCw(PlaybackClip clip, IVideoDecoder dec)
+    {
+        if (clip.IsProxy) return 0;
+        if (dec.Backend == "ffmpeg-pipe") return 0;
+        return NormalizeRotationCw(clip.RotationDeg);
     }
 
     private void TickAt(long nowUs)
@@ -680,12 +702,18 @@ public sealed class PlaybackSession : IDisposable
             {
                 var clip = visible[vi];
                 VideoFrame? frame = null;
+                int rotationCw = 0;
                 if (!clip.IsText && !clip.IsImage)
                 {
                     for (int i = 0; i < _layers.Count; i++)
-                        if (_layers[i].Clip.ClipId == clip.ClipId) { frame = _layers[i].Shown; break; }
+                        if (_layers[i].Clip.ClipId == clip.ClipId)
+                        {
+                            frame = _layers[i].Shown;
+                            rotationCw = _layers[i].RotationCwDegrees;
+                            break;
+                        }
                 }
-                layers.Add(new SceneLayer { Clip = clip, Frame = frame });
+                layers.Add(new SceneLayer { Clip = clip, Frame = frame, RotationCwDegrees = rotationCw });
                 unchecked
                 {
                     sig = sig * 1099511628211L ^ (long)StringComparer.Ordinal.GetHashCode(clip.ClipId);

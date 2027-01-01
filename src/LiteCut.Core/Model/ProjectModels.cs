@@ -109,6 +109,8 @@ public sealed class Asset
     public int? Height { get; set; }
     public int? FpsNum { get; set; }
     public int? FpsDen { get; set; }
+    /// <summary>容器旋转元数据（度，ffmpeg -i 的 displaymatrix rotation）。0=无。</summary>
+    public double RotationDeg { get; set; }
     public bool HasVideo { get; set; } = true;
     public bool HasAudio { get; set; }
     public int? SampleRate { get; set; }

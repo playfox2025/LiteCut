@@ -2,6 +2,8 @@
 
 > 更新：2027-01-01（Alpha_v0.9.3 测试版发布后） · 交接给下一个会话。旧版流水账（含 Alpha 各版本详细变更、设计决策与坑）已归档到 [docs/archive/HANDOFF-2026-12-19.md](archive/HANDOFF-2026-12-19.md)；本文只放「现在是什么状态、怎么维护、接下来做什么」。
 
+> 追加（2027-01-01 22:36）：M6 旋转元数据支持已实现（MediaProbe 解析 displaymatrix → Asset/PlaybackClip.RotationDeg → MF 路径 SceneCompositor UV 旋转 + 90/270 长宽互换；证据 `.out\evidence\playback-engine\m6.md` 附录、plan §25）；构建 0 警告、测试 127/127、GUI rot90/rot180 对照 ffmpeg autorotate 通过。**未重新打包发版**，已发布 `Alpha_v0.9.3` 包不含此改动。
+
 ## 0. 一句话
 
 LiteCut 是用 C# / .NET 10 / WPF 写的轻量 PR 风格视频剪辑软件（只调用外部 ffmpeg，随包 GPLv3 构建）。**最新是测试版 `Alpha_v0.9.3`（2027-01-01，分支 `exp/gpu-proxy-encode` 播放引擎重做 M0–M6 部分达成，详见 `docs\PLAYBACK-ENGINE-PLAN.md` §19–§23 与 §1 表下的 2027-01-01 条）；上一个测试版 `Alpha_v0.9.2`（2026-12-28）：预览代理体验改造（I-120 / GitHub #2）——预览来源统一为「原画（默认）｜代理预设」、设置页照皮肤/语言即点即用、快捷栏同步、鼠标拖动排序、后台按需单并发生成且播放时让路、跳过无意义转码、代理文件名带规格、失败回退原画；自动化 118/118、真 ffmpeg 端到端与打包实测通过，桌面 GUI 手测未做（等用户验收）**。上一个稳定小修 `v0.9.1-12201505`（I-121 播放画面瞬间缩小）；`v0.9.1` 修 GitHub #3 播放音频截断（I-119）；`v0.9.0` 已真机验收并公开发布。用户定的版本规则：**v1.0.0 等 Android 手机版出来再发**，当前继续 0.x 迭代；**小修复不再升版本号**，沿用原版本号加 `-MMDDHHMM`（月日时分）尾缀，如 `v0.9.1-12201505`，只有功能/较大改动才升 x.y.z；**测试版（试验性功能 / 改底层结构先测）= `Alpha_` + 对应正式版版本号**（本次 `Alpha_v0.9.2`），GitHub Release 标 `prerelease:true`，留存只留最新 3 个测试版（稳定版全留）。Android 是独立工作区 `I:\software\LiteCut-Android`，交给另一个会话（见其 `docs\ANDROID-DEV-PROMPT.md`），不在本仓库。

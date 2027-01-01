@@ -8,6 +8,8 @@ public sealed class SceneLayer
     public required PlaybackClip Clip { get; init; }
     /// <summary>视频层当前已显示的帧（该层尚未出帧时为 null）。图片/文字层为 null。</summary>
     public VideoFrame? Frame { get; init; }
+    /// <summary>M6：原生解码帧未应用容器旋转时要补的顺时针角度（0/90/180/270）；ffmpeg pipe 已自动旋转 → 0。</summary>
+    public int RotationCwDegrees { get; init; }
 }
 
 /// <summary>图层按顶层在前排列（与 PlaybackSnapshot.VisibleClipsAt 一致）。</summary>

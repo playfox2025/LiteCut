@@ -268,12 +268,13 @@ public sealed class SceneCompositor : IDisposable
             int seqW = Math.Max(1, scene.SequenceWidth), seqH = Math.Max(1, scene.SequenceHeight);
 
             var srvs = new List<IntPtr>(scene.Layers.Count);
-            var quads = new List<(Point[] C, float Op)>(scene.Layers.Count);
+            var quads = new List<(Point[] C, float Op, int Rot)>(scene.Layers.Count);
             foreach (var layer in scene.Layers)
             {
                 var clip = layer.Clip;
                 Rect bounds;
                 IntPtr srv;
+                int rot = 0;
                 if (clip.IsText || clip.IsImage)
                 {
                     if (!_content.TryGetValue(clip.ClipId, out var ce)) continue;
@@ -286,13 +287,21 @@ public sealed class SceneCompositor : IDisposable
                 {
                     var frame = layer.Frame;
                     if (frame == null) continue;
-                    int cw = clip.Width > 0 ? clip.Width : frame.CodedWidth;
-                    int ch = clip.Height > 0 ? clip.Height : frame.CodedHeight;
+                    // M6：旋转由 UV 采样方向 + 长宽互换完成（MF 帧未旋转；ffmpeg pipe 帧已自动旋转，rot=0）。
+                    rot = ((int)Math.Round(layer.RotationCwDegrees / 90.0)) & 3;
+                    bool swap = rot == 1 || rot == 3;
+                    int fw = frame.CodedWidth > 0 ? frame.CodedWidth : Math.Max(1, clip.Width);
+                    int fh = frame.CodedHeight > 0 ? frame.CodedHeight : Math.Max(1, clip.Height);
+                    int cw = swap ? fh : fw;
+                    int ch = swap ? fw : fh;
                     bounds = LayerGeometry.Fit(seqW, seqH, cw, ch);
-                    int lw = Math.Max(2, (int)Math.Round(bounds.Width * dstW / seqW));
-                    int lh = Math.Max(2, (int)Math.Round(bounds.Height * dstH / seqH));
-                    if ((lw & 1) != 0) lw++;
-                    if ((lh & 1) != 0) lh++;
+                    int bw = Math.Max(2, (int)Math.Round(bounds.Width * dstW / seqW));
+                    int bh = Math.Max(2, (int)Math.Round(bounds.Height * dstH / seqH));
+                    if ((bw & 1) != 0) bw++;
+                    if ((bh & 1) != 0) bh++;
+                    // 图层纹理按未旋转的解码帧方向存放：90/270 时长宽互换，Blit 才能等比缩放。
+                    int lw = swap ? bh : bw;
+                    int lh = swap ? bw : bh;
                     var ve = EnsureVideoLayer(clip.ClipId, lw, lh);
                     if (!ve.Compositor.Blit(frame, ve.Tex, lw, lh, staging1x1))
                     {
@@ -306,7 +315,7 @@ public sealed class SceneCompositor : IDisposable
                 var corners = LayerGeometry.Corners(m, bounds);
                 float op = (float)Math.Clamp(t.Opacity * clip.Opacity, 0, 1);
                 srvs.Add(srv);
-                quads.Add((corners, op));
+                quads.Add((corners, op, rot));
             }
 
             int n = srvs.Count;
@@ -323,7 +332,7 @@ public sealed class SceneCompositor : IDisposable
                     float[] vs = { 0, 0, 1, 1 };
                     for (int li = 0; li < n; li++)
                     {
-                        var (c, op) = quads[li];
+                        var (c, op, rot) = quads[li];
                         float* q = p + li * 30;
                         for (int k = 0; k < 6; k++)
                         {
@@ -331,8 +340,9 @@ public sealed class SceneCompositor : IDisposable
                             float* v = q + k * 5;
                             v[0] = (float)(c[ci].X * 2.0 / dstW - 1.0);
                             v[1] = (float)(1.0 - c[ci].Y * 2.0 / dstH);
-                            v[2] = us[ci];
-                            v[3] = vs[ci];
+                            int ui = (ci - rot + 4) & 3;
+                            v[2] = us[ui];
+                            v[3] = vs[ui];
                             v[4] = op;
                         }
                     }

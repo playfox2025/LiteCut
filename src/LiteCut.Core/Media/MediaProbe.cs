@@ -22,6 +22,8 @@ public sealed class MediaInfo
     public int Width { get; init; }
     public int Height { get; init; }
     public double Fps { get; init; }
+    /// <summary>容器旋转元数据（displaymatrix 的 rotation，ffmpeg 口径：正值为逆时针校正才能正放）。</summary>
+    public double RotationDeg { get; init; }
     public bool HasVideo { get; init; }
     public bool HasAudio { get; init; }
     public string? VideoCodec { get; init; }
@@ -141,6 +143,9 @@ public sealed class MediaProbe
         }
         var am = AudioRx.Match(text);
         if (am.Success) audioCodec = am.Groups[1].Value;
+        double rotationDeg = 0;
+        var rm = RotateRx.Match(text);
+        if (rm.Success) rotationDeg = double.Parse(rm.Groups[1].Value, CultureInfo.InvariantCulture);
 
         MediaKind kind = kindByExt;
         if (kind == MediaKind.Unknown)
@@ -157,6 +162,7 @@ public sealed class MediaProbe
             Width = width,
             Height = height,
             Fps = fps,
+            RotationDeg = rotationDeg,
             HasVideo = videoCodec is not null,
             HasAudio = audioCodec is not null,
             VideoCodec = videoCodec,

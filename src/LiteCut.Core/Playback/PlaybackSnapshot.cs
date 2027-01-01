@@ -16,6 +16,8 @@ public sealed class PlaybackClip
     public long SourceInUs { get; init; }
     public double Speed { get; init; } = 1;
     public double Opacity { get; init; } = 1;
+    /// <summary>素材旋转元数据（度，displaymatrix 口径；原生引擎 MF 路径解码帧未旋转时由合成器应用）。</summary>
+    public double RotationDeg { get; init; }
     public string? AssetId { get; init; }
     /// <summary>实际要解码的文件（原画或代理）；文字与离线素材为 null/原路径。</summary>
     public string? AssetPath { get; init; }
@@ -132,6 +134,7 @@ public sealed class PlaybackSnapshot
                     SourceInUs = clip.SourceInUs,
                     Speed = clip.Speed,
                     Opacity = clip.Opacity,
+                    RotationDeg = asset?.RotationDeg ?? 0,
                     AssetId = clip.AssetId,
                     AssetPath = path,
                     IsProxy = isProxy,

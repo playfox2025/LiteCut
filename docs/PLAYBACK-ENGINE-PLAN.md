@@ -461,3 +461,11 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
 - 命令：`PlaybackBench.exe --file <clip> --mode session --seconds 4 --out .out\evidence\playback-engine\m6\compat\<name>.jsonl --label <name>`；回退用例加 `--decoder mf-sw|ffmpeg`。证据：`.out\evidence\playback-engine\m6\compat\README.md` + `*.jsonl`。
 - 结果：base8（mf-hw，首帧 135.7 ms，120/120 呈现，dropped 0）；rot90（mf-hw，coded 仍 1280x720，120/120）；vfr（mf-hw，195 帧/4 s，stallCount=14/maxGapMs=68.4 是 15 fps 段按 30 fps 序列阈值的噪声）；tenbit（mf-hw，输出 NV12 8-bit，119/120，1 次首帧 superseded）；base.mkv（mf-hw 直接打开，未走 ffmpeg）；mf-sw（首帧 123.7 ms，90/90）；ffmpeg-pipe（首帧 409.1 ms，90/90）。
 - 结论：VFR 按真实 PTS 选帧（195 帧/4 s）；MKV 在本机 Win11 上 MF 可直开；10-bit 非 HDR HEVC 被 MF 降成 NV12 8-bit 播放（**HDR 色调映射未做，日志无告警 → 已知限制**）；**旋转元数据未检测/未应用 → 预览方向错误，M6 遗留（MediaProbe 有 RotateRx 但未接线，MediaInfo 无 Rotation 字段，MfVideoDecoder 不读 MF_MT_VIDEO_ROTATION）**；mf-sw 与 ffmpeg-pipe 回退可用。
+
+
+## §25 2027-01-01 M6 旋转元数据支持（22:29–22:36，代码已提交、未重新打包）
+
+- 代码：`MediaProbe` 解析 ffmpeg `displaymatrix: rotation of X degrees` → `MediaInfo.RotationDeg`；`Asset.RotationDeg`（JSON 持久化）；导入时 `MainWindow` 写 `RotationDeg = probe?.RotationDeg ?? 0`；`PlaybackSnapshot` 克隆到 `PlaybackClip.RotationDeg`；`PlaybackSession.RebuildLayersLocked` 设 `Layer.RotationCwDegrees = SourceRotationCw(clip, dec)`（`IsProxy` 或 `ffmpeg-pipe` → 0，仅 MF 路径补旋转；`NormalizeRotationCw`：displaymatrix 正角=逆时针校正 → 顺时针角 = (360 − round(R/90)·90 mod 360)；`-180` → 180）；`PlaybackScene.SceneLayer.RotationCwDegrees`；`SceneCompositor`：rot=1/3 时 `Fit(seq, fh, fw)` 长宽互换，纹理按未旋转方向 `lw=swap?bh:bw, lh=swap?bw:bh`，顶点 uv 用 `us[(ci−rot+4)&3]` / `vs[(ci−rot+4)&3]`。
+- 验证素材：`.tmp\m6-compat\rot90.mp4`（base8 流拷贝 + displaymatrix 90）、`rot180.mp4`（`-display_rotation 180` → ffmpeg 显示 −180）；工程 `.tmp\m6-compat\rot90.lcproj` / `rot180.lcproj`（序列 1280x720@30，asset.rotationDeg 90/180）。`verify-nana-native.ps1` 抓帧 `m6-rot90-native` / `m6-rot180-native`：日志 backend=mf-hw clock=wasapi audio=mix underrun 0 err=""，sceneBlits 158 / 128。during.png：rot90 → 竖向内容居中（186×322 px 画幅），与 ffmpeg autorotate 参考 `auto.png`（720×1280，与 `-noautorotate -vf transpose=cclock` 逐像素同）灰度相关 0.9515（顺时针 cw 参考 −0.9469）；rot180 → 与 `auto180.png` 相关 0.9601（对 auto 0.0087）。
+- 构建 0 警告 0 错误；测试 127/127。
+- 未覆盖：MF_MT_VIDEO_ROTATION 写入型文件（只按 displaymatrix）；旧帧泵对旋转素材的适配（代理由 ffmpeg autorotate 生成，已是正向，不走旋转）。

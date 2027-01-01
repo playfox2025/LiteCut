@@ -303,6 +303,7 @@ public partial class MainWindow : Window
                         DurationUs = probe?.DurationUs ?? 0,
                         Width = probe?.Width > 0 ? probe.Width : null,
                         Height = probe?.Height > 0 ? probe.Height : null,
+                        RotationDeg = probe?.RotationDeg ?? 0,
                         Status = probe is { Ok: false } ? AssetStatus.Offline : AssetStatus.Online
                     };
                     if (probe?.Fps is > 0)
