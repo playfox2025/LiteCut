@@ -440,3 +440,18 @@ T15 真机已验（2026-12-16，用户授权自动操作与截图；程序取 `.
 | 桌面 GUI 手测（设置页点选/拖动排序、快捷栏即时刷新、切原画/代理播放、后台代理生成提示、三语言三皮肤） | **未做** | 本会话 Computer Use 取用该应用超时未获授权（APP_ACCESS_TIMED_OUT），未做任何真实窗口点击；需用户安装 `Alpha_v0.9.2` 后人工验收 |
 | 安装/卸载 | **未做** | 未在本机执行安装程序/卸载流程 |
 | 首播顿挫 / 音画不同步（#2 其余两项） | **未做** | 仍为遗留：4K 原画首播卡顿策略、音频时钟/PTS 调度本轮未改 |
+
+## T22  Alpha_v0.9.3 播放引擎重做（M0–M6 部分达成）（2027-01-01）
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 构建/测试 | `dotnet build LiteCut.slnx -c Release` 0 警告 0 错误；`dotnet run --project tests\LiteCut.Tests -c Release` 127/127 | 本轮命令输出 |
+| M3 单视频层 GUI（nana 4K60 H.264） | mf-hw played：decoded 802 / presented 785 / dropped 0 / stalls 2–3 / firstFrame 104–186 ms；trace PTS 严格单调、0 回退；屏幕逐帧采样与 trace 对齐 | `.out\evidence\playback-engine\m3\` |
+| M4 WASAPI 主时钟（audio5） | clock=wasapi，|lag| p50 6.4 / max 8.3 ms（≤ ½ 帧）；seekErr 945 µs；10 分钟 `drift-silence-600s` clock 600.000 s、|lag| max 11.4 ms、underrun 1920（0.04 s） | `.out\evidence\playback-engine\m4\`、`docs\PLAYBACK-ENGINE-PLAN.md` §20 |
+| M5 四层 GPU 合成 | m3-multi：两路 4K + PNG + 文字，sceneBlits 605 / sceneLayers 2420，与 legacy 静帧并排一致 | `.out\evidence\playback-engine\m5\` |
+| M6 暂停同源 | 暂停保留最后一张场景帧（时间码 00:00:10:05，无「播放中」） | `.out\evidence\playback-engine\m6\paused-keep-scene.png` |
+| M6 暂停态 scrub | 点击标尺 15.9 s：`ps-seek target=10899841` 同会话，时间码立刻 00:00:15:26；落定 2.5–4.7 s（慢，不计通过） | `.out\evidence\playback-engine\m6\paused-after-seek*.png` |
+| playback-stats | 13 s 跑：22:03:17.895 输出 `playback-stats pos=9995784 lagUs=-8076 presented=600 dropped=0`；停止 summary presented=792 sceneBlits=792 | `.out\evidence\playback-engine\m6\applog-playback-stats.log` |
+| 打包 | green 99,498,055 B / setup 69,746,304 B；冷启动 2212/1738/1751 ms（复测 2183/1794/1740 ms，**最大 > 2 s 未达标**）；空闲 WS 205.2 MB / Private 192.0 MB | dist\、make-package.ps1 输出 |
+
+未验证：预热点、后台让路、设备丢失/多显卡/旋转/VFR/10-bit 回退、`WriteableBitmap` 回退、专用对照（空隙/离线/选框/HiDPI）、seek 精确帧 ≤200 ms。

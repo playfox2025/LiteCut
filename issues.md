@@ -527,3 +527,11 @@
   - **GUI 手测未做**：本会话 Computer Use 取用该应用超时未获授权（APP_ACCESS_TIMED_OUT），没有在真实窗口里点设置页/拖排序/看快捷栏刷新/播放切源；全靠单测 + 打包脚本真启动验证，请用户验收时重点看设置页拖动排序、改预设即时刷新与切源播放。
   - GitHub #2 的另两项未做（继续留在 #2）：**4K 原画首播顿挫**（泵启动/预缓冲/追帧丢帧策略/硬解评估）与**音频主时钟 / PTS 调度**（当前播放头仍墙钟驱动）；设计稿 §7.10 已注明。设计稿里标「可取舍」的卡顿提示条（「画面卡顿？试试切到 720p 代理」）和代理/原画角标本轮未做。
   - 原 `ProxyDialog.xaml(.cs)` 文件保留但已无引用（未删）；`docs\PREVIEW-PROXY-PLAN.md` 的 §7.11 验收清单只完成自动化部分，GUI 10 条待用户验收。
+
+## 2027-01-01 I-122 播放引擎重做（阶段 M0–M6 部分达成，Alpha_v0.9.3，分支 `exp/gpu-proxy-encode`）
+
+- 计划与验收：`docs\PLAYBACK-ENGINE-PLAN.md`（§19–§23 为本轮实测记录）。提交：M1 `07cd269`、M2 `c565bf2`、M3 `6015f0b`、M4 `4df2b4d`、M5 `f8de03a`、M6 `f449e85`、playback-stats `9380306`（REST API 推分支，GitHub 网页推送 502）。
+- **用户报告「预览一卡一卡、每 0.5 s 往回抽 0.3 s」根因**：`MfVideoDecoder.ReadRaw` 拿到 `IMFDXGIBuffer` 后立刻 Release(sample/buf/dxgiBuf)，只留纹理指针；MF 的 DXGI 采样分配器回收切片后被后续解码复写 → 画面倒跳。修复：`VideoFrame` 持 `IMFDXGIBuffer`+`IMFSample` 到 Dispose；同时修持帧引出的 seek 死锁（`_seeking`）。
+- **已达成**：M0 spike 验证；M1 纯逻辑 127/127；M2 bench `mf-hw` 4K60 解码 ~181 fps、回退链；M3 单视频层 GUI 端到端（4K60 H.264：presented 785、dropped 0、firstFrame 104 ms、trace PTS 严格单调）；M4 WASAPI 主时钟（audio5 lag |P50| 6.4 / P99 8.3 / max 8.3 ms；10 分钟静音 `drift-silence-600s` clock 600.000 s、|lag| max 11.4 ms、无累积漂移）；M5 四层合成（两路 4K + 图片 + 文字，sceneBlits 605 / sceneLayers 2420）；M6 暂停同源、暂停态 scrub（同会话出目标帧）、`playback-stats`。
+- **未达成/未做（不计通过）**：seek 精确帧落定慢（M2 p50≈0.9 s，M6 暂停态 2.5–4.7 s）；多图层偶发长缓冲未定位（5 次中 1 次 multi2 ~10 s 起播停顿；m4b 一次 UIA 暂停变成 playback-start）；预热点、后台任务让路、设备丢失/多显卡/旋转/VFR/10-bit 回退、`WriteableBitmap` 回退、空隙/离线/选框/HiDPI 对照未做；未进 `main`。
+- **Alpha_v0.9.3**：AppInfo.Version/csproj InformationalVersion=`Alpha_v0.9.3`，csproj Version=`0.9.3-alpha`、AssemblyVersion/FileVersion=`0.9.3.0`。构建 0 警告；全量测试 127/127。打包：green 99,498,055 B / setup 69,746,304 B（SHA256 见 dist\SHA256SUMS.txt）。冷启动 2212/1738/1751 ms（复测 2183/1794/1740 ms）**未达 2 s**；空闲 WorkingSet 205.2 MB / Private 192.0 MB。

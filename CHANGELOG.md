@@ -1,7 +1,28 @@
 # 更新日志（CHANGELOG）
 
-LiteCut 发布记录。版本号规则：**正式版 v1.0.0 留到 Android 手机版发布之后**；当前稳定版为 **v0.9.1**（最新小修复 `v0.9.1-12201505`），在测的测试版为 **Alpha_v0.9.2**（2026-12-28）；小修复不升版本号，沿用原版本号加 `-MMDDHHMM`（月日时分）尾缀，如 **v0.9.1-12201505**；只有功能/较大改动才升 x.y.z。要加试验性功能或改底层结构先测时，用 `Alpha_` + 对应的正式版版本号（如现时点大改叫 `Alpha_v0.9.1`）。
+LiteCut 发布记录。版本号规则：**正式版 v1.0.0 留到 Android 手机版发布之后**；当前稳定版为 **v0.9.1**（最新小修复 `v0.9.1-12201505`），最新测试版为 **Alpha_v0.9.3**（2027-01-01，分支 `exp/gpu-proxy-encode` 播放引擎重做）；小修复不升版本号，沿用原版本号加 `-MMDDHHMM`（月日时分）尾缀，如 **v0.9.1-12201505**；只有功能/较大改动才升 x.y.z。要加试验性功能或改底层结构先测时，用 `Alpha_` + 对应的正式版版本号（如现时点大改叫 `Alpha_v0.9.1`）。
 产物与校验和见 `dist\SHA256SUMS.txt`；每版的证据、根因与验证步骤见 `docs\REPORT.md`、`docs\VERIFY.md`、`issues.md`。
+
+## Alpha_v0.9.3 — 2027-01-01（测试版）
+
+> 分支 `exp/gpu-proxy-encode`：播放引擎重做（`docs\PLAYBACK-ENGINE-PLAN.md` M0–M6 部分达成）。测试版 Release 标 `prerelease:true`。
+
+### Added
+- 原生播放引擎（M0–M3）：Media Foundation 硬解（`mf-hw`，失败回退 `mf-sw`/FFmpeg 管道）→ D3D11 VideoProcessor ↔ D3D9Ex 共享面 → D3DImage → PreviewSurface；`PlaybackController` 接入（`LITECUT_PLAYBACK_ENGINE=legacy` 可强制旧路径，失败自动回退旧帧泵）。
+- 播放会话 `PlaybackSession`（queueDepth 12、prebuffer 8、帧 PTS 调度与丢帧策略）。
+- M4：WASAPI 共享模式音频输出 + `ffmpeg` 连续 PCM（s16le 48k stereo）；`WasapiAudioClock` 作主时钟（`IAudioClock` 位置按其 `GetFrequency()`=384000 换算）；seek 时重建音频管线；无音频回退 QPC 时钟。
+- M5：D3D11 场景合成——多视频层 + `TransformState`（位置/缩放/旋转/不透明度）+ 图片层 + 文字层，经自写 HLSL 预乘 alpha src-over 叠到一张 BGRA8 输出纹理。
+- M6（部分）：暂停保留同一 GPU 场景帧；暂停态定位走同一原生会话（`SeekPausedStill`）；`playback-stats` 每 10 s 一条统计日志。
+
+### Fixed
+- 4K60 硬解预览「往回抽」：MF 解码输出 `IMFDXGIBuffer`/`IMFSample` 过早释放，切片被解码器回收复写；`VideoFrame` 持有到 Dispose。
+- 持帧引入的 seek 死锁（`_seeking` 标记 + 先释放队列/Shown 再取 `_codecGate`）。
+- 音频时钟被 `RealFrames` cap 夹住导致的 seek 后位置急冲。
+
+### Known issues（不计通过）
+- seek 精确帧落定仍慢（2.5–4.7 s 量级；A5 ≤200 ms 未达）；多图层偶发长缓冲未定位。
+- 预热点、后台任务让路、设备丢失/多显卡/旋转/VFR/10-bit 回退用例、`WriteableBitmap` 回退、空隙/离线/选框/HiDPI 专用对照未做。
+- 本机冷启动实测 2212/1738/1751 ms（复测 2183/1794/1740 ms），最大 > 2 s SPEC（Alpha_v0.9.2 为 1154/953/939 ms），待查。
 
 ## Alpha_v0.9.2 — 2026-12-28（测试版）
 

@@ -248,3 +248,14 @@ dotnet run --project tests\LiteCut.Tests -c Release   # 全量测试
 - 验证：构建 **0 警告 0 错误**；全量测试 **118/118**（4.1 s），新增 `PreviewSourceTests` 4 例（NeedsProxy 规则、解析器、规格文件名+清理、真实 ffmpeg 端到端 2580×1080→代理 1280×536 h264 yuv420p，722 ms）。打包：绿色包 `dist\LiteCut-Alpha_v0.9.2-win-x64-green.zip` 99,445,474 B / 94.8 MB（SHA256 `ae1d28207d0aa04e8d1feccca767daffa503bf4b7b939163a45123d1f8736a05`）；安装程序 `dist\LiteCut-Alpha_v0.9.2-win-x64-setup.exe` 69,716,168 B / 66.5 MB（SHA256 `67831a9eff975cd531ffd2bd9ad9e2bcf0de6e3c026e1a4ec0e15790c5b9e2fe`）；`dist\SHA256SUMS.txt` 同步。冷启动墙钟 1154 / 953 / 939 ms（max 1154）；空闲 WorkingSet 177.3 MB / Private 133.6 MB。开发版 Release 冒烟启动正常（`startup ms 1873`、`selfcheck ok=true`）。
 - 未做/未验证：桌面 GUI 手测未做（本会话 Computer Use 取用该应用超时未授权 APP_ACCESS_TIMED_OUT：设置页拖动排序、快捷栏同步、点播切源、队列状态提示待用户装 `Alpha_v0.9.2` 验收）；安装/卸载未跑；#2 其余两项（4K 原画首播顿挫、音频主时钟/PTS 调度）与设计稿里标可取舍的卡顿提示条/来源角标不在本轮。
 - 发布渠道：测试版，GitHub Release 标 `prerelease:true`，按留存规矩只保留最新 3 个测试版。
+
+---
+
+## 2027-01-01 Alpha_v0.9.3 测试版：播放引擎重做（M0–M6 部分达成）
+
+- **版本**：`Alpha_v0.9.3`（测试版，分支 `exp/gpu-proxy-encode`）：AppInfo.Version / InformationalVersion=`Alpha_v0.9.3`，csproj Version `0.9.3-alpha`、AssemblyVersion/FileVersion `0.9.3.0`，make-package/make-installer/installer.nsi 同步。
+- **内容**：MF 硬解 → D3D11 VideoProcessor → D3D9Ex 共享面 → D3DImage（M3）；WASAPI 音频主时钟 + ffmpeg PCM，seek 重建（M4）；D3D11 场景合成：多视频层/变换/不透明度/图片/文字（M5）；暂停同源、暂停态 scrub、`playback-stats`（M6 部分）。修 4K 预览回抽（IMFDXGIBuffer/IMFSample 过早释放）与 seek 死锁。
+- **验证**：构建 0 警告；127/127 测试；各阶段证据见 `docs\PLAYBACK-ENGINE-PLAN.md` §19–§23 与 `.out\evidence\playback-engine\(m3|m4|m5|m6)\`。
+- **未做/未达**：seek 精确帧 ≤200 ms 未达（落定 0.9–4.7 s）；预热点、后台让路、设备丢失/多显卡/旋转/VFR/10-bit 回退、WriteableBitmap 回退、专用对照未做；多图层偶发长缓冲未定位。
+- **实测**：冷启动 2212/1738/1751 ms（复测 2183/1794/1740 ms，最大 > 2 s SPEC 未达）；空闲 WorkingSet 205.2 MB / Private 192.0 MB；green 99,498,055 B / setup 69,746,304 B。
+- **发布**：GitHub Release `Alpha_v0.9.3`，`prerelease:true`，target `exp/gpu-proxy-encode` 分支提交。
