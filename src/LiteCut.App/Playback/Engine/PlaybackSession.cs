@@ -86,7 +86,14 @@ public sealed class PlaybackSession : IDisposable
     private readonly ConcurrentQueue<double> _decodeLatencyMs = new();
     private readonly List<double> _presentLagMs = new();
     private readonly List<double> _seekLatencyMs = new();
+    private readonly List<double> _seekPreviewMs = new();
     private readonly List<double> _decodeMsScratch = new();
+    // 两段式定位（M5/A5）：Seek 后解码器从目标前的关键帧开始吐帧；该关键帧作为定位预览先上屏。
+    private bool _seekPreviewPending;
+    private long _seekDroppedFrames;
+    private long _seekFirstDropPtsUs = -1;
+    private long _seekDecodeStartTicks;
+    private double _seekDropMs;
 
     // 临时诊断：环境变量 LITECUT_PB_DIAG 时把状态切换写进 app 日志（排查多图层起播卡顿）
     private static bool DiagOn => Environment.GetEnvironmentVariable("LITECUT_PB_DIAG") is { Length: > 0 };
@@ -122,6 +129,8 @@ public sealed class PlaybackSession : IDisposable
     /// <summary>最近一次换帧的呈现提前量：调度时刻 now − 该帧 session PTS（µs）。负值=提前上屏。</summary>
     public long LastPresentLagUs => Interlocked.Read(ref _lastPresentLagUs);
     public double[] SeekLatencyMs { get { lock (_seekLatencyMs) return _seekLatencyMs.ToArray(); } }
+    /// <summary>两段式定位「首响应」耗时（ms）：Seek() 到关键帧预览上屏；没有预览可显时退回落定耗时。</summary>
+    public double[] SeekPreviewMs { get { lock (_seekPreviewMs) return _seekPreviewMs.ToArray(); } }
 
     /// <summary>最近一次 MF 定位的分段耗时（诊断用）。</summary>
     public string? LastSeekDiagnostics
@@ -130,7 +139,8 @@ public sealed class PlaybackSession : IDisposable
         {
             lock (_gate)
                 foreach (var l in _layers)
-                    if (l.Decoder is MfVideoDecoder m) return m.SeekDiagnostics;
+                    if (l.Decoder is MfVideoDecoder m)
+                        return m.SeekDiagnostics + $" drop={_seekDroppedFrames}:{_seekDropMs:0.0} firstDropPts={_seekFirstDropPtsUs / 1000.0:0.0}";
             return null;
         }
     }
@@ -210,6 +220,7 @@ public sealed class PlaybackSession : IDisposable
                 // 播完后再按播放：从头（或 FromUs）来
                 _seekTargetUs = 0; _seekGen++;
                 _seekLatencyPending = false;
+                _seekPreviewPending = false;
             }
             if ((EngineSessionState)_stateInt == EngineSessionState.Idle)
             {
@@ -249,6 +260,7 @@ public sealed class PlaybackSession : IDisposable
             Interlocked.Increment(ref _seekCount);
             _seekStartTicks = Stopwatch.GetTimestamp();
             _seekLatencyPending = true;
+            _seekPreviewPending = true;
             if ((EngineSessionState)_stateInt == EngineSessionState.Idle)
             {
                 _stateInt = (int)EngineSessionState.Buffering;
@@ -314,6 +326,42 @@ public sealed class PlaybackSession : IDisposable
                         {
                             // 落在剪辑入点之前的帧（关键帧定位的余量）丢弃
                             f.Dispose();
+                            continue;
+                        }
+                        // 两段式定位（M5/A5）：目标之前的帧由解码线程边解边处理，不阻塞 tick 线程。
+                        // 该层在缓冲阶段还没有画面时，第一帧（关键帧）先作为定位预览上屏；其余只丢并计数。
+                        long bufferTarget;
+                        lock (_gate) bufferTarget = _bufferTargetUs;
+                        long layerHalfUs = layer.FrameDurUs > 0 ? layer.FrameDurUs / 2 : 16_667;
+                        if (sessionUs < bufferTarget - layerHalfUs)
+                        {
+                            f.SessionPtsUs = sessionUs;
+                            f.DurationUs = layer.FrameDurUs;
+                            bool preview = false;
+                            double previewMs = 0;
+                            lock (_gate)
+                            {
+                                if (_seekDecodeStartTicks == 0) _seekDecodeStartTicks = Stopwatch.GetTimestamp();
+                                if (_seekDroppedFrames == 0) _seekFirstDropPtsUs = f.PtsUs;
+                                _seekDroppedFrames++;
+                                _seekDropMs = (Stopwatch.GetTimestamp() - _seekDecodeStartTicks) * 1000.0 / Stopwatch.Frequency;
+                                if ((EngineSessionState)_stateInt == EngineSessionState.Buffering && !_seeking && layer.Shown is null)
+                                {
+                                    layer.Shown = f;
+                                    preview = true;
+                                    if (_seekPreviewPending)
+                                    {
+                                        _seekPreviewPending = false;
+                                        previewMs = (Stopwatch.GetTimestamp() - _seekStartTicks) * 1000.0 / Stopwatch.Frequency;
+                                    }
+                                }
+                            }
+                            if (preview)
+                            {
+                                if (previewMs > 0) { lock (_seekPreviewMs) _seekPreviewMs.Add(previewMs); }
+                                EmitScene(bufferTarget);
+                            }
+                            else f.Dispose();
                             continue;
                         }
                         f.SessionPtsUs = sessionUs;
@@ -466,6 +514,10 @@ public sealed class PlaybackSession : IDisposable
             _stateInt = (int)EngineSessionState.Buffering;
             _bufferTargetUs = target;
             _playStartTicks = _seekStartTicks;
+            _seekDroppedFrames = 0;
+            _seekFirstDropPtsUs = -1;
+            _seekDecodeStartTicks = 0;
+            _seekDropMs = 0;
             // 先放掉队列与当前帧持有的解码缓冲：解码线程可能正卡在 ReadSample 等空闲输出缓冲（持 _codecGate），
             // 若不先释放，下面取 _codecGate 会与它互等 → seek 卡死。
             foreach (var l in _layers)

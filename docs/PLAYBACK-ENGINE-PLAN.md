@@ -511,4 +511,18 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
 - 修复后验证（App Release 0 警告 0 错误；测试 127/127；证据在 `.out\evidence\playback-engine\m6\`）：
   - `m6-timer-nana`（GUI 连播 13 s，trace 815 帧，`timer-nana-trace.csv` / `timer-nana-applog.txt` / `timer-nana-during.png`）：present_lag |us| p50 6.11 ms、p99 8.11 ms、max 8.33 ms（≤½ 帧）；frame_session 单调无回退无重复；14 个 subresource；呈现间隔中位 15.6 ms（60 fps 内容）；firstFrameMs 216.1、BufferReadyMs 206.8、stalls 1、maxGapMs 48.8、dropped 0、superseded 0、underrunFrames 0、presented 815 = sceneBlits 815。
   - `m6-timer-multi`（4 层场景 5.0→13 s，录 8 s）：presented 1020、sceneBlits 1010、sceneLayers 4040、dropped 0、superseded 0、stalls 2、maxGapMs 36.6、underrunFrames 0；firstFrameMs 2340.5（双视频冷起播慢，旧遗留，本轮未动）。
-  - 未测：A6 的 GPU 侧利用率未采数（只报 CPU）。Alpha_v0.9.4 测试版（c255dea）构建于本修复之前；本修复未发布。
+- 未测：A6 的 GPU 侧利用率未采数（只报 CPU）。Alpha_v0.9.4 测试版（c255dea）构建于本修复之前；本修复未发布。
+
+## §30 2027-01-02 M5/A5 两段式定位：关键帧预览先行（00:00–00:06）
+
+- 目标（A5 / 两段式定位）：seek 后不等精确帧，先把定位落在的关键帧作为预览上屏；精确帧落定（settle）仍照常测量。此前 `MfVideoDecoder.Seek()` 在 tick 线程里同步从关键帧丢读到目标，一次 seek 的落定要 0.9–4.7 s。
+- 改动：
+  - `src\LiteCut.App\Playback\Engine\MfVideoDecoder.cs` `Seek()`：只做 `Flush` + `SetCurrentPosition` 后立即返回（毫秒级），移除同步丢帧循环与 `_pending`；`LastSeek*` 字段仍重置。
+  - `PlaybackSession.DecodeLoop`：早于目标的帧（`sessionUs < _bufferTargetUs − layer.FrameDurUs/2`）改由解码线程边解边处理——若 `State==Buffering && !_seeking && layer.Shown==null`，第一帧（关键帧）设为 `layer.Shown`（设 SessionPtsUs/DurationUs）并在锁外 `EmitScene(_bufferTargetUs)` 上屏，同时记 `_seekPreviewMs`（`_seekPreviewPending` 清 false）；其余只丢并统计 `_seekDroppedFrames/_seekDropMs/_seekFirstDropPtsUs`。之后照常入队 8 帧 → `IsBuffered` → `TickAt` 用精确候选帧换掉预览帧（`layer.Shown?.Dispose()`）。
+  - `PlaybackSession.Seek()` 置 `_seekPreviewPending=true`（Ended→Play 分支清 false）；`TickAt` 的 `_seekLatencyPending` 分支：若 `_seekPreviewPending` 仍为 true（无关键帧预览可显，如目标恰在关键帧上），把落定耗时补记入 `_seekPreviewMs`。新增 `SeekPreviewMs` 属性。
+  - `LastSeekDiagnostics` 追加 `drop=<帧>:<ms> firstDropPts=`（session 侧统计；decoder 自带 drop 字段保留但现为 0）。
+  - `tools\PlaybackBench\Program.cs` `RunSeek`：记录 `seekPreview` 分布（`seekPreviewP50Ms/P95Ms/P99Ms/MaxMs/MinMs`、`seekPreviewRecorded`）与诊断串 `pre=`；控制台同时打印 `previewP50/P95`。
+- 验证（App 与 Bench Release 构建 0 警告 0 错误；测试 127/127）：
+  - `PlaybackBench --mode seek --file 4K nana --seconds 30 --seeks 20 --decoder mf-hw`（证据 `.out\evidence\playback-engine\m6\two-stage-seek.jsonl`）：20/20 落定；**首响应 seekPreview p50 66.4 ms / p95 94.2 ms / max 119.9 ms**（≤200 ms ✓）；落定 seek p50 1222.8 / p95 1975.6 / max 2238.6 ms（与改动前 `seekprobe1` p50 1227.7 持平；仍慢于 M2 的 ~850–940 ms，非本次改动引入）；诊断：关键帧预览 13–120 ms 上屏，丢帧 29–273 帧 / 251–1855 ms。
+  - GUI 冒烟 `m6-two-stage-nana`（`.tmp\m3-verify\verify-nana-native.ps1`，4K nana 5 s）：`native-engine-prepare` → `playback-start` → `playback-stop atUs=5393612`：`decoded=334 presented=325 dropped=0 superseded=0 firstFrameMs=140.3 bufferMs=134.4 stalls=0 maxGapMs=20.8 sceneBlits=325 sceneLayers=325 err=`（applog → `.out\evidence\playback-engine\m6\two-stage-applog.txt`）。
+  - 未做：多图层 seek 的逐层预览对齐目测（各层关键帧可能不同步）、scrub 节流、精确落定延迟的进一步优化（仍为后续）。

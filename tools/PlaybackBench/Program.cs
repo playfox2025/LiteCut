@@ -338,6 +338,7 @@ internal static class Program
         var rnd = new Random(1234567);
         double maxTargetSec = Math.Max(0.2, seconds - 1.0);
         var latencies = new List<double>(count);
+        var previewLatencies = new List<double>(count);
         var samples = new List<string> { $"0|{h0}|{m0 / 1048576.0:0.0}" };
         var checkpointSet = new HashSet<int> { 1, 2, 5, 10, 20, 40, 60, 80, 100, 150, 200 };
         var diagSamples = new List<string>();
@@ -347,6 +348,7 @@ internal static class Program
             double targetSec = rnd.NextDouble() * maxTargetSec;
             long targetUs = (long)(targetSec * 1_000_000);
             int before = session.SeekLatencyMs.Length;
+            int beforePreview = session.SeekPreviewMs.Length;
             long t0 = Stopwatch.GetTimestamp();
             session.Seek(targetUs);
             double waited = 0;
@@ -358,8 +360,10 @@ internal static class Program
             }
             if (session.SeekLatencyMs.Length > before) latencies.Add(session.SeekLatencyMs[^1]);
             else latencies.Add(double.NaN);
+            if (session.SeekPreviewMs.Length > beforePreview) previewLatencies.Add(session.SeekPreviewMs[^1]);
+            else previewLatencies.Add(double.NaN);
             if (i < 12)
-                diagSamples.Add($"{targetSec:0.000}s|{session.LastSeekDiagnostics}|lat={(session.SeekLatencyMs.Length > before ? session.SeekLatencyMs[^1].ToString("0.0") : "timeout")}");
+                diagSamples.Add($"{targetSec:0.000}s|{session.LastSeekDiagnostics}|lat={(session.SeekLatencyMs.Length > before ? session.SeekLatencyMs[^1].ToString("0.0") : "timeout")}|pre={(session.SeekPreviewMs.Length > beforePreview ? session.SeekPreviewMs[^1].ToString("0.0") : "none")}");
             Thread.Sleep(25);
             if (checkpointSet.Contains(i + 1))
             {
@@ -379,6 +383,9 @@ internal static class Program
         r["seekTimeouts"] = latencies.Count(x => double.IsNaN(x));
         r["seekWallMs"] = Math.Round(wallMs, 0);
         if (good.Length > 0) Percentiles(good, r, "seek", 1);
+        var goodPreview = previewLatencies.Where(x => !double.IsNaN(x)).ToArray();
+        r["seekPreviewRecorded"] = goodPreview.Length;
+        if (goodPreview.Length > 0) Percentiles(goodPreview, r, "seekPreview", 1);
         r["handlesBefore"] = h0;
         r["handlesAfter"] = h1;
         r["handleDelta"] = h1 - h0;
@@ -399,7 +406,7 @@ internal static class Program
         r["decoded"] = session.DecodedFrames;
         r["droppedPolicy"] = session.DroppedPolicy;
         r["superseded"] = session.Superseded;
-        Console.Error.WriteLine($"[seek] done {good.Length}/{count}, p50={r.GetValueOrDefault("seekP50Ms")} p95={r.GetValueOrDefault("seekP95Ms")} max={r.GetValueOrDefault("seekMaxMs")} handles {h0}->{h1} mem {r["privateMbBefore"]}->{r["privateMbAfter"]}MB");
+        Console.Error.WriteLine($"[seek] done {good.Length}/{count}, p50={r.GetValueOrDefault("seekP50Ms")} p95={r.GetValueOrDefault("seekP95Ms")} max={r.GetValueOrDefault("seekMaxMs")} previewP50={r.GetValueOrDefault("seekPreviewP50Ms")} previewP95={r.GetValueOrDefault("seekPreviewP95Ms")} handles {h0}->{h1} mem {r["privateMbBefore"]}->{r["privateMbAfter"]}MB");
     }
 
     /// <summary>M4：WASAPI 音频主时钟验证 —— 走带推进、暂停冻结、恢复不跳、seek 重定位、欠载与峰值。</summary>

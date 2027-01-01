@@ -276,30 +276,15 @@ public sealed unsafe class MfVideoDecoder : IVideoDecoder
         sw.Restart();
         PlaybackHr.Check(Mf.SetCurrentPosition(_reader, sourceUs * 10), "IMFSourceReader::SetCurrentPosition");
         LastSeekSetPosMs = sw.Elapsed.TotalMilliseconds;
-        sw.Restart();
         LastSeekDropped = 0;
         LastSeekDropMs = 0;
         LastSeekFirstPtsUs = -1;
         _eos = false;
         _pending?.Dispose();
         _pending = null;
-        if (sourceUs <= 0) return;
-
-        long halfFrameUs = FpsNum > 0 && FpsDen > 0 ? FpsDen * 1_000_000L / (2L * FpsNum) : 16_667;
-        long threshold = sourceUs - halfFrameUs;
-        if (threshold <= 0) return;
-
-        // SetCurrentPosition 落在目标前的关键帧：丢掉早于目标的帧，把第一帧够格的留作下一帧返回。
-        while (true)
-        {
-            var f = ReadRaw();
-            if (f == null) return;
-            LastSeekDropped++;
-            if (LastSeekFirstPtsUs < 0) LastSeekFirstPtsUs = f.PtsUs;
-            LastSeekDropMs = sw.Elapsed.TotalMilliseconds;
-            if (f.PtsUs >= threshold) { _pending = f; return; }
-            f.Dispose();
-        }
+        // 两段式定位（M5/A5）：这里只做 Flush + SetCurrentPosition，毫秒级返回；解码器随后从目标前的
+        // 关键帧开始吐帧。早于目标的帧由 PlaybackSession.DecodeLoop 边解边处理——第一帧（关键帧）
+        // 先作为定位预览上屏，其余丢弃，直到第一帧达到目标的帧入队。丢帧不再阻塞 tick 线程。
     }
 
     public void Dispose()
