@@ -597,3 +597,13 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
 - 修复后（`multi-async-fixed-1/2`，3s 观察窗）：chooseToImports **335.1 / 302.3ms**；uiMaxGapDuringImport **23 / 21ms**；uiMaxGapPostImport **27 / 25ms**，无 >40ms 长停顿；4/4 入表，`import-asset` 间隔 <10ms。Release 构建 0 警告 0 错误，测试 127/127（4.5s）。
 - 限制：只测本地 4K 文件入箱及入箱后缩略图/波形后台补齐；未改「直接上时间线」后的预览路径；未改导出、未重新打包发布。4 个音频文件的波形/缩略图仍在后台约 1.5–2.5s 补齐，但不再卡 UI；此前 NAS（X: SMB）上一次 6.6s「插入」偶发在冷/热/清缓存重测均未复现（`ins-nana-x2/x3/x4-coldframes/xfresh` 126.8–253.7ms），按外部存储瞬时抖动记录，不当作代码缺陷。
 - 证据：`.out\evidence\playback-engine\nle-perf-2027-01-02\import\`（对照与最终 run 的 result.json/applog.txt）；脚本 `.tmp\nle-perf\measure_multi_import.ps1`（副本已进证据目录）。
+
+## §35 2027-01-02 导出验证：目标双层工程（3440×1440@60 + 1080p PiP + 真实音轨）
+
+- 夹具：`.tmp\nle-perf\fixtures\export_target2_8s.lcproj`（`target_2layer` 截短为 8s；V2 `hand` 置 `x=3000,y=1260,scaleX=scaleY=0.24`；V1 `main` 全屏；A1 音频 clip 引用 `main` 的真实 AAC 音轨）。
+- 方式：`.tmp\nle-perf\measure_export.ps1` 启动 Release exe 打开工程 → UIA 在后台 job 里 Invoke `ExportButton`（`ShowDialog` 会阻塞调用线程）→ 等导出窗口出现 → `OutputPathBox.SetValue` → Invoke `StartButton` → 轮询 `StartButton.IsEnabled` 直到恢复，读 `ProgressText/ErrorText` 与 app 日志。注意主窗口顶层 class 是 `HwndWrapper[LiteCut;;…]`（不是 `Window`），PowerShell `Start-Job` 传句柄要传 `Int64` 再在 job 里转 `IntPtr`。
+- 结果（`export-target2-8s`，ok=true）：点击开始→可再次点击 **27,576.6ms**（x264 medium 实际编码吞吐约 17.4fps，约 0.29× 实时）；输出 `target2_8s.mp4` 11,824,754 B。`ffmpeg -i`：8.00s，H.264 High yuv420p bt709 **3440×1440@60**，AAC LC **48kHz stereo** ~195kb/s，总码率 11,824kb/s；`ffmpeg -i out -map 0:v:0 -f null -` 解码 **480 帧**（60×8，无缺帧）；app 日志有 `export-done`，`errorText` 为空。
+  - 几何：按 `LayerGeometry` 口径 `Fit(3440×1440, 1920×1080)=2560×1440` 居中（本地边界 x 440–3000），再以 anchor(0.5,0.5) 围绕 (3000,1260) 缩放 0.24 ⇒ 手部可见矩形 **x 2693–3307, y 1087–1433（614×346）**；导出帧 1.0s 该区域与手部源帧等比缩放后 **MAE 3.195、相关系数 0.9892**；主画面区域 MAE 1.394（编码差）；与预览共用同一几何公式（`src\LiteCut.App\Preview\LayerGeometry.cs:9-24`），导出未偏位/未漏层。@1s 帧见证据 `target2_8s_frame_1s.png`（手部小窗完整在画布内）。
+  - 音画同步：导出音轨（AAC→PCM 48k mono）与 main 源音轨同法解码后做互相关，最佳偏移 **+239 采样 ≈ 4.98ms**（导出音频相对源约滞后 5ms，远小于 1 帧 16.67ms），波形归一相关 **0.9974**；RMS 导出 0.1474 / 源 0.1414（alimiter/apad 正常差），8.00s 共 384000 采样、无静音/无截断。
+- 限制：只验证 8s 截短工程（整段 5min 按同吞吐预计约 17–18min，未跑完）；默认档是 libx264 medium 软编，不是硬件编码；本次未改导出代码、未改播放代码、未重新打包发布。
+- 证据：`.out\evidence\playback-engine\nle-perf-2027-01-02\export\`（`result.json`、`applog.txt`、`verify_export.json`、`verify_export.py`、`measure_export.ps1`、`export_target2_8s.lcproj`、`target2_8s_frame_1s.png`、`target2_8s.mp4`）。
