@@ -1,6 +1,8 @@
 using LiteCut.Core.Export;
 using LiteCut.Core.Model;
 using LiteCut.Core.Serialization;
+using LiteCut.Core.Config;
+using System.Globalization;
 
 namespace LiteCut.Tests;
 
@@ -271,6 +273,116 @@ internal static class ExportTests
             Check.True(f.Contains("scale=160:90"), "缩放滤镜");
             Check.True(f.Contains("overlay=x="), "位置走 overlay 偏移");
         });
+
+        TestRunner.Add("export: GPU 编码器参数（NVENC/QSV/AMF/跨代 x265）与硬件解码开关", () =>
+        {
+            var doc = BuildDoc(withAudio: true);
+            ExportPlan Plan(string presetId, string encoder, bool hwDecode = true, Action<ExportSettings>? tweak = null)
+            {
+                var s = ExportSettings.Create(ExportPresets.Get(presetId), doc, "out.mp4", false);
+                s.Width = 320;
+                s.Height = 180;
+                s.VideoEncoder = encoder;
+                s.HardwareDecode = hwDecode;
+                tweak?.Invoke(s);
+                s.Normalize();
+                return ExportPlanner.Build(doc, s);
+            }
+
+            var nvencSettings = ExportSettings.Create(ExportPresets.Get("mp4-h264-1080p"), doc, "out.mp4", false);
+            nvencSettings.Width = 320;
+            nvencSettings.Height = 180;
+            nvencSettings.Normalize();
+            var crf = nvencSettings.Crf.ToString(CultureInfo.InvariantCulture);
+            var nv = Plan("mp4-h264-1080p", "h264_nvenc").Arguments.ToList();
+            Check.True(HasPair(nv, "-c:v", "h264_nvenc"), "NVENC H.264 编码器");
+            Check.True(HasPair(nv, "-preset", "p5") && HasPair(nv, "-tune", "hq") && HasPair(nv, "-rc", "vbr"), "NVENC 质量预设");
+            Check.True(HasPair(nv, "-cq", crf) && HasPair(nv, "-b:v", "0"), "NVENC CRF 用 -cq，不混用 CPU -crf");
+            Check.False(nv.Contains("-crf"), "硬件编码不传 -crf");
+            Check.True(HasPair(nv, "-movflags", "+faststart"), "MP4 收尾参数");
+            var hwIndex = nv.IndexOf("-hwaccel");
+            Check.True(hwIndex >= 0 && nv[hwIndex + 1] == "auto", "硬件解码开关传 -hwaccel auto");
+            Check.True(nv.IndexOf("-i", hwIndex) > hwIndex, "硬件解码开关紧挨在对应视频输入之前（音频输入可在其前）");
+
+            var nvHevc = Plan("mp4-h265-1080p", "hevc_nvenc").Arguments.ToList();
+            Check.True(HasPair(nvHevc, "-c:v", "hevc_nvenc") && HasPair(nvHevc, "-tag:v", "hvc1"), "HEVC NVENC 带 hvc1 标签");
+            Check.False(HasPair(nvHevc, "-preset", "medium"), "不再叠加 x265 的 medium 预设");
+
+            var qsv = Plan("mp4-h264-1080p", "h264_qsv").Arguments.ToList();
+            Check.True(HasPair(qsv, "-c:v", "h264_qsv") && HasPair(qsv, "-global_quality", crf), "QSV 质量模式用 global_quality");
+            Check.False(qsv.Contains("-crf"), "QSV 不传 -crf");
+
+            var amfSettings = ExportSettings.Create(ExportPresets.Get("mp4-h265-1080p"), doc, "out.mp4", false);
+            amfSettings.Width = 320;
+            amfSettings.Height = 180;
+            amfSettings.Normalize();
+            var amfCrf = amfSettings.Crf.ToString(CultureInfo.InvariantCulture);
+            var amf = Plan("mp4-h265-1080p", "hevc_amf").Arguments.ToList();
+            Check.True(HasPair(amf, "-c:v", "hevc_amf") && HasPair(amf, "-rc", "cqp"), "AMF 质量模式用 CQP");
+            Check.True(HasPair(amf, "-qp_i", amfCrf) && HasPair(amf, "-qp_p", amfCrf), "AMF QP 与 CRF 数值对应");
+            Check.True(HasPair(amf, "-tag:v", "hvc1"), "AMF HEVC 带 hvc1 标签");
+
+            var cross = Plan("mp4-h264-1080p", "libx265").Arguments.ToList();
+            Check.True(HasPair(cross, "-c:v", "libx265") && HasPair(cross, "-crf", crf), "x264 预设可切 x265 并沿用 CRF");
+            Check.True(HasPair(cross, "-tag:v", "hvc1") && HasPair(cross, "-preset", "medium"), "x265 切换补标签与预设");
+
+            var vp9 = Plan("webm-vp9-1080p", "h264_nvenc").Arguments.ToList();
+            Check.True(HasPair(vp9, "-c:v", "libvpx-vp9") && !vp9.Contains("h264_nvenc"), "非 x264/x265 预设忽略编码器覆盖");
+
+            var noDecode = Plan("mp4-h264-1080p", "libx264", hwDecode: false).Arguments.ToList();
+            Check.False(noDecode.Contains("-hwaccel"), "关闭硬件解码后不传 -hwaccel");
+        });
+
+        TestRunner.Add("export: 硬件能力检测与编码器解析（读真实 ffmpeg，不虚构加速能力）", () =>
+        {
+            var ffmpeg = TestPaths.FindFfmpeg();
+            if (!File.Exists(ffmpeg)) { Check.True(true, "无 ffmpeg 时跳过探测"); return; }
+            var report = ExportHardware.Detect(ffmpeg);
+            Check.Equal(9, report.Options.Count, "9 个选项（auto + 6 个硬件 + 2 个软件）");
+            Check.Equal("auto", report.Options[0].Id, "auto 排第一");
+            Check.True(report.Options.First(o => o.Id == "auto").IsAvailable, "auto 永远可用");
+            Check.True(report.Options.First(o => o.Id == "libx264").IsAvailable, "CPU x264 可用");
+            Check.True(report.Options.First(o => o.Id == "libx265").IsAvailable, "CPU x265 可用");
+            Check.Equal(report.RecommendedEncoder, ExportHardware.Resolve("auto", ffmpeg), "auto 解析为推荐编码器");
+            Check.Equal(report.RecommendedEncoder, ExportHardware.Resolve("", ffmpeg), "空值解析为推荐编码器");
+            var nv = report.Options.First(o => o.Id == "h264_nvenc");
+            if (nv.IsAvailable) Check.Equal("h264_nvenc", report.RecommendedEncoder, "NVENC 可用时优先推荐");
+            var qsv = report.Options.First(o => o.Id == "h264_qsv");
+            Check.Equal(qsv.IsAvailable ? "h264_qsv" : "libx264", ExportHardware.Resolve("h264_qsv", ffmpeg), "不可用编码器回退 CPU");
+            Check.Equal("libx264", ExportHardware.Resolve("nonsense", ffmpeg), "未知编码器回退 CPU");
+            Check.True(ExportHardware.IsAvailable("auto", ffmpeg) && ExportHardware.IsAvailable("libx264", ffmpeg), "IsAvailable 对可用项为真");
+        });
+
+        TestRunner.Add("export: 编码器与硬件解码偏好默认、迁移与非法回退", () =>
+        {
+            var fresh = new Preferences();
+            Check.Equal("auto", fresh.ExportEncoder, "默认自动");
+            Check.True(fresh.ExportHardwareDecode, "默认开启硬件解码");
+            var bad = new Preferences { ExportEncoder = "bogus" };
+            bad.Normalize();
+            Check.Equal("auto", bad.ExportEncoder, "非法编码器回退 auto");
+            var keep = new Preferences { ExportEncoder = "hevc_nvenc", ExportHardwareDecode = false };
+            keep.Normalize();
+            Check.Equal("hevc_nvenc", keep.ExportEncoder, "合法编码器保留");
+            Check.False(keep.ExportHardwareDecode, "硬件解码开关保留");
+            var dir = Path.Combine(TestPaths.TempRoot, "prefs-export-" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var path = Path.Combine(dir, "preferences.json");
+                File.WriteAllText(path, "{\"schema\":\"litecut.preferences\",\"version\":1,\"previewSource\":\"original\"}");
+                var loaded = Preferences.Load(path, out _, out _);
+                Check.Equal("auto", loaded.ExportEncoder, "旧偏好没有编码器字段 → auto");
+                Check.True(loaded.ExportHardwareDecode, "旧偏好没有硬解字段 → 开");
+            }
+            finally { try { Directory.Delete(dir, true); } catch { } }
+        });
+    }
+
+    private static bool HasPair(IReadOnlyList<string> args, string a, string b)
+    {
+        for (var i = 0; i + 1 < args.Count; i++) if (args[i] == a && args[i + 1] == b) return true;
+        return false;
     }
 
     private static ProjectDocument BuildDoc(bool withAudio)

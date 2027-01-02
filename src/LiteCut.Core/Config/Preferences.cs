@@ -35,6 +35,10 @@ public sealed class Preferences
     public string LogDirectory { get; set; } = "";
     public List<string> RecentProjects { get; set; } = new();
     public string? LastProjectPath { get; set; }
+    /// <summary>导出默认视频编码器：auto / h264_nvenc / hevc_nvenc / h264_qsv / hevc_qsv / h264_amf / hevc_amf / libx264 / libx265。</summary>
+    public string ExportEncoder { get; set; } = "auto";
+    /// <summary>导出时优先硬件解码（ffmpeg -hwaccel auto）。</summary>
+    public bool ExportHardwareDecode { get; set; } = true;
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extensions { get; set; }
 
     /// <summary>当前选中的代理预设；预览来源为原画（或 Id 失效）时为 null。</summary>
@@ -200,6 +204,9 @@ public sealed class Preferences
         RecentProjects = list;
         if (!string.IsNullOrWhiteSpace(LastProjectPath))
             LastProjectPath = SafeFullPath(LastProjectPath) ?? LastProjectPath;
+        ExportEncoder = (ExportEncoder ?? "").Trim();
+        if (ExportEncoder is not ("auto" or "h264_nvenc" or "hevc_nvenc" or "h264_qsv" or "hevc_qsv" or "h264_amf" or "hevc_amf" or "libx264" or "libx265"))
+            ExportEncoder = "auto";
     }
 
     private static string? SafeFullPath(string path)

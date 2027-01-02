@@ -1,7 +1,32 @@
 # 更新日志（CHANGELOG）
 
-LiteCut 发布记录。版本号规则：**正式版 v1.0.0 留到 Android 手机版发布之后**；当前稳定版为 **v0.9.1**（最新小修复 `v0.9.1-12201505`），最新测试版为 **Alpha_v0.9.6**（2027-01-02，分支 `exp/gpu-proxy-encode`，修 v0.9.5 验收反馈：顺序播放跨段黑屏、偏好迁移、帧率显示、导出进度条；随后小修复 `Alpha_v0.9.6-01021644` 修暂停态跳时间轴音画不同步）；小修复不升版本号，沿用原版本号加 `-MMDDHHMM`（月日时分）尾缀，如 **v0.9.1-12201505**；只有功能/较大改动才升 x.y.z。要加试验性功能或改底层结构先测时，用 `Alpha_` + 对应的正式版版本号（如现时点大改叫 `Alpha_v0.9.1`）。
+LiteCut 发布记录。版本号规则：**正式版 v1.0.0 留到 Android 手机版发布之后**；当前稳定版为 **v0.9.1**（最新小修复 `v0.9.1-12201505`），最新测试版为 **Alpha_v0.9.7**（2027-01-02，分支 `exp/gpu-proxy-encode`，修 4K 叠层切入卡顿并新增 GPU 导出编码器/硬件解码配置；Alpha_v0.9.6 系列记录保留在下方）；小修复不升版本号，沿用原版本号加 `-MMDDHHMM`（月日时分）尾缀，如 **v0.9.1-12201505**；只有功能/较大改动才升 x.y.z。要加试验性功能或改底层结构先测时，用 `Alpha_` + 对应的正式版版本号（如现时点大改叫 `Alpha_v0.9.1`）。
 产物与校验和见 `dist\SHA256SUMS.txt`；每版的证据、根因与验证步骤见 `docs\REPORT.md`、`docs\VERIFY.md`、`issues.md`。
+
+## Alpha_v0.9.7 — 2027-01-02（测试版，待用户验收）
+
+> 分支 `exp/gpu-proxy-encode`：修用户验收反馈「1080p 上叠未对齐 4K 素材，切入 4K 时约 0.5 s 卡顿」，并新增全套 GPU 导出配置；未合入 main、未发 Release/tag。
+
+### Added
+- **GPU 导出配置**：`ExportHardware.cs` 并行探测 NVENC/QSV/AMF 的 H.264/HEVC 六种编码器（`libx264`/`libx265` 恒可用，`auto` 选当前最佳可用项——本机 RTX 3060 Ti 为 `h264_nvenc`；不可用项在界面禁用/回退）。`ExportSettings`/`Preferences` 持久化 `exportEncoder`（默认 `auto`）与 `exportHardwareDecode`（默认 `true`，加 `-hwaccel auto`），旧配置缺字段按默认，非法编码器归一为 `auto`。
+- `ExportWindow` 增加编码器下拉、硬件解码勾选与可用性提示，`PresetHint` 实时显示最终编码器（如 `容器 MP4 · 编码 h264_nvenc`）；三语字符串补全。滤镜、合成、文字栅格化仍由 CPU 处理。
+- 测试隔离支持：仅在设置 `LITECUT_INSTANCE_SUFFIX`（单实例 Mutex/管道后缀）或 `LITECUT_WINDOW_X/Y/W/H`（窗口位置/大小）环境变量时生效；正常启动默认行为不变，保证副屏实测不打扰用户正在使用的实例。
+
+### Fixed
+- **4K 叠层边界卡顿**（`PlaybackSession.cs`）：原策略在每次图层集合变化时 `StartLayerRebind`，停掉全部活跃层与时钟并新建解码器；4K 本地 H.264（5 s GOP、入点 6 s）须从 GOP 头丢解 60 帧才能出目标帧，基线 `overlay-base-pip` 跨入 4K 机位的 `bufferReadyMs=473.1 ms`、`stalls=5 maxGap=139.7 ms`。现改为在暂停/预热期（前瞻 30 s）或播放中提前 3.8 s 异步预取下一剪辑边界所需的新解码器（预取层按 33 ms/帧让路、不进调度与合成）；到边界用 `TryActivateBoundaryLocked` 增量接入就绪层，未替换的层继续解码、时钟不停，未就绪才回退 `StartLayerRebind`。`PlaybackScheduler.ResetLayer` 清理换层后的调度状态；全量 seek 行为不变。
+- 已知限制：播放中才进入 3.8 s 前瞻窗口的边界仍可能因新解码器建立出现一次短卡顿（典型 40–80 ms）；5 路**不同源** 4K60 的总解码吞吐仍受 NVDEC 聚合上限限制（约 280 fps），本轮不解决。
+
+### Verified
+- Release 构建 0 警告 0 错误（3.32 s）；全量测试 **133/133**（5.4 s；新增 3 条 GPU 导出参数/真实探测/偏好测试，并更新 6 条受 `auto` 与 `-hwaccel` 影响的旧断言）。
+- 播放（隔离副屏实例，用户运行中的实例未受影响）：`overlay-fix6-pip`（4–10 s 4K 小窗叠在 1080p 主轨）`firstFrameMs=182.9 bufferMs=176.9 decoded=1211 presented=1195 dropped=0 superseded=0 stalls=1 maxGapMs=43.8 underrun=0 sceneLayers=1205 sceneBlits=845`，唯一停顿为启动首帧；`overlay-fix6-late`（V2 12–18 s 稳态入点）同样通过。回归均 `ok=true underrun=0 dropped=0 superseded=0`：`reg-boundary` 153.3/146.7 ms, 608/602, stalls 2, maxGap 46.8 ms（诊断版边界连帧 24 ms，`ps-prefetch`→`ps-activate` 无慢读）；`reg-overlay-full` 130.8/120.9 ms, 969/963, stalls 1, maxGap 42.6 ms；`reg-replay` 300.0/292.2 ms, 607/601, stalls 0, maxGap 20.3 ms；`reg-target2` 170.8/157.7 ms, 984/972, stalls 1, maxGap 31.6 ms；`reg-stress5` 264.2/247.6 ms, 1488/2450, stalls 0, maxGap 21.0 ms。
+- 导出（8 s 3440×1440@60 项目，同一副屏隔离实例）：`export-nvenc-8s-b`（auto→h264_nvenc）`16.2 s`、提示 `h264_nvenc`、错误空、进度 30 个采样单调平滑，输出 25,736,724 B；ffprobe 8.00 s / H.264 Main `avc1` bt709 / 60 fps / AAC 48 kHz stereo，编码器 tag `h264_nvenc`，解码 0 错误；抽帧查看右下角 PiP 完整。`export-hevc-nvenc-8s`（手选 hevc_nvenc）`15.7 s`、20,526,824 B；ffprobe HEVC Main `hvc1` 20,316 kb/s + AAC，tag `hevc_nvenc`，解码 0 错误。`export-cpu-x264-8s-b`（libx264 + 硬解关）`36.0 s`、11,824,754 B。NVENC 约 **2.2×** CPU。
+
+### 打包
+- 绿色包 `dist\LiteCut-Alpha_v0.9.7-win-x64-green.zip` **99,522,746 B**（SHA256 `d9bbf2dd8e92c8ec05b73fe4a85f249abef487dcb369aff6f8052595cfa2d02c`）；安装包 `dist\LiteCut-Alpha_v0.9.7-win-x64-setup.exe` **69,772,904 B**（SHA256 `da088d24d7e8cd17f817f0a2ef679e47e98102759ace9aa5f48e9d88ab2ed531`）；`dist\SHA256SUMS.txt` 顶部已加新两行。绿色包 270 条目、含 `LiteCut.exe` 与 `tools\ffmpeg\ffmpeg.exe`、不含 `Config`；publish exe FileVersion 0.9.7.0、ProductVersion `Alpha_v0.9.7+f0b2acf…`。因用户正在运行 LiteCut，`make-package.ps1` 按设计跳过冷启动/空闲内存测量（未杀用户实例）。
+- 说明：编辑 `scripts\installer.nsi` 曾丢失文件 BOM 导致 NSIS 报 `Bad text encoding`（已恢复单 BOM 后重打成功）。
+
+### 证据
+- `.out\evidence\playback-engine\nle-perf-2027-01-02\v097-2027-01-02\`（`runs\overlay-*`、`runs\reg-*`、`runs\export-*` 的 `result.json`/`applog.txt`、`measure_playback.ps1`、`measure_export_nle.ps1`、`make_overlay_fixture.py`、夹具、`export-out\`）；细节见 `docs\PLAYBACK-ENGINE-PLAN.md` §38/§39。
 
 ## Alpha_v0.9.6-01021644 — 2027-01-02（小修复）
 

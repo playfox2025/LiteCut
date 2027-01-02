@@ -14,7 +14,11 @@ public partial class ExportWindow : Window
 {
     private readonly ProjectDocument _doc;
     private readonly ExportService _service;
+    private readonly string _ffmpegPath;
+    private readonly ExportHardwareReport _encoderReport;
     private readonly bool _hasInOut;
+    private bool _fillingEncoders;
+    private string _selectedEncoderId = "auto";
     private CancellationTokenSource? _cts;
     private bool _exporting;
     private string? _lastLogPath;
@@ -25,9 +29,13 @@ public partial class ExportWindow : Window
         InitializeComponent();
         _doc = doc;
         _hasInOut = hasInOut;
+        _ffmpegPath = ffmpegPath;
         _service = new ExportService(ffmpegPath);
+        _encoderReport = ExportHardware.Detect(ffmpegPath);
         Loc = LocalizationSource.Current;
         FillPresets();
+        FillEncoders();
+        try { HwDecodeCheck.IsChecked = App.Prefs.ExportHardwareDecode; } catch { HwDecodeCheck.IsChecked = true; }
         RangeInOut.IsEnabled = hasInOut;
         if (!hasInOut)
         {
@@ -66,6 +74,55 @@ public partial class ExportWindow : Window
         RateModeCombo.Items.Add(new ComboBoxItem { Content = Loc["export.bitrate"], Tag = "bitrate" });
     }
 
+    private void FillEncoders()
+    {
+        _fillingEncoders = true;
+        EncoderCombo.Items.Clear();
+        ComboBoxItem? preferred = null;
+        ComboBoxItem? autoItem = null;
+        foreach (var option in _encoderReport.Options)
+        {
+            var label = Loc[option.LabelKey];
+            if (option.Id == "auto") label += "（" + Loc[_encoderReport.RecommendedLabelKey] + "）";
+            if (!option.IsAvailable && option.Id != "auto") label += " — " + Loc["export.encoderUnavailable"];
+            var item = new ComboBoxItem { Content = label, Tag = option.Id, IsEnabled = option.IsAvailable || option.Id == "auto" };
+            EncoderCombo.Items.Add(item);
+            if (option.Id == "auto") autoItem = item;
+            string saved = "auto";
+            try { saved = App.Prefs.ExportEncoder ?? "auto"; } catch { }
+            if (option.Id == saved && item.IsEnabled) preferred = item;
+        }
+        EncoderCombo.SelectedItem = preferred ?? autoItem;
+        _selectedEncoderId = (EncoderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "auto";
+        _fillingEncoders = false;
+        UpdateAccelHint();
+    }
+
+    private bool EncoderApplicable(ExportPreset preset) =>
+        preset.Kind == ExportKind.Video && !preset.IsStill && !preset.IsGif && preset.VideoCodec is "libx264" or "libx265";
+
+    private void EncoderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_fillingEncoders) return;
+        if (EncoderCombo.SelectedItem is ComboBoxItem { Tag: string id }) _selectedEncoderId = id;
+        UpdateAccelHint();
+    }
+
+    private void UpdateAccelHint()
+    {
+        var preset = CurrentPreset;
+        if (!EncoderApplicable(preset))
+        {
+            AccelHint.Text = Loc["export.accelHintPlain"];
+            return;
+        }
+        var resolved = ExportHardware.Resolve(_selectedEncoderId, _ffmpegPath, preset.VideoCodec);
+        var labelKey = _encoderReport.Options.FirstOrDefault(o => o.Id == resolved)?.LabelKey ?? resolved;
+        PresetHint.Text = Loc.Format("export.presetHint", preset.Extension.ToUpperInvariant(), resolved);
+        var hwDecode = HwDecodeCheck.IsChecked == true ? Loc["export.hwDecodeOn"] : Loc["export.hwDecodeOff"];
+        AccelHint.Text = Loc.Format("export.accelHint", Loc[labelKey], hwDecode);
+    }
+
     private void PresetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (PresetCombo.SelectedItem is ComboBoxItem) ApplyPreset(CurrentPreset);
@@ -88,11 +145,24 @@ public partial class ExportWindow : Window
         WidthBox.IsEnabled = hasVideo && !isStill;
         HeightBox.IsEnabled = hasVideo && !isStill;
         FpsBox.IsEnabled = hasVideo && !isStill;
+        var encoderApplicable = EncoderApplicable(preset);
+        EncoderCombo.IsEnabled = encoderApplicable;
+        HwDecodeCheck.IsEnabled = hasVideo && !isStill;
+        if (encoderApplicable)
+        {
+            ComboBoxItem? keep = null;
+            foreach (var candidate in EncoderCombo.Items)
+                if (candidate is ComboBoxItem item && item.Tag as string == _selectedEncoderId && item.IsEnabled) { keep = item; break; }
+            _fillingEncoders = true;
+            EncoderCombo.SelectedItem = keep ?? EncoderCombo.Items[0];
+            _fillingEncoders = false;
+        }
         RateModeCombo.IsEnabled = hasVideo && !isStill;
         VideoBitrateBox.IsEnabled = hasVideo && !isStill && preset.SupportsBitrate;
         AudioBitrateBox.IsEnabled = preset.AudioCodec is "aac" or "libmp3lame" or "libopus";
         RateModeCombo.SelectedIndex = 0;
         UpdateRateMode();
+        UpdateAccelHint();
         ValidateInputs();
     }
 
@@ -168,6 +238,16 @@ public partial class ExportWindow : Window
         settings.UseBitrate = (RateModeCombo.SelectedItem as ComboBoxItem)?.Tag as string == "bitrate";
         settings.VideoBitrateKbps = ParseInt(VideoBitrateBox.Text, 0);
         settings.AudioBitrateKbps = ParseInt(AudioBitrateBox.Text, 192);
+        if (EncoderApplicable(settings.Preset))
+        {
+            settings.VideoEncoder = ExportHardware.Resolve(_selectedEncoderId, _ffmpegPath, settings.Preset.VideoCodec);
+            settings.HardwareDecode = HwDecodeCheck.IsChecked == true;
+        }
+        else
+        {
+            settings.VideoEncoder = "";
+            settings.HardwareDecode = false;
+        }
         var baseSettings = ExportSettings.Create(settings.Preset, _doc, settings.OutputPath,
             _hasInOut && RangeInOut.IsChecked == true);
         settings.StartUs = baseSettings.StartUs;
@@ -251,6 +331,16 @@ public partial class ExportWindow : Window
         OpenLogButton.Visibility = Visibility.Collapsed;
         Progress.Value = 0;
         ProgressText.Text = Loc["export.exporting"];
+        try
+        {
+            if (EncoderApplicable(settings.Preset)) App.Prefs.ExportEncoder = _selectedEncoderId;
+            App.Prefs.ExportHardwareDecode = HwDecodeCheck.IsChecked == true;
+            App.Prefs.Save(App.Paths.PreferencesFile);
+        }
+        catch (Exception ex)
+        {
+            App.Log.Warn("export-prefs-save-failed", ("exception", ex.Message));
+        }
         _watch.Restart();
         // 剩余时间用“总耗时估计”做指数平滑：早期几帧的比值波动很大，直接外推会从几分钟跳到几十秒。
         var etaTotalMs = double.NaN;
@@ -354,6 +444,8 @@ public partial class ExportWindow : Window
     private void Browse_ClickUpdate(bool enabled)
     {
         PresetCombo.IsEnabled = enabled;
+        EncoderCombo.IsEnabled = enabled && EncoderApplicable(CurrentPreset);
+        HwDecodeCheck.IsEnabled = enabled && CurrentPreset.Kind != ExportKind.Audio && !CurrentPreset.IsStill;
         OutputPathBox.IsEnabled = enabled;
         RangeSequence.IsEnabled = enabled;
         RangeInOut.IsEnabled = enabled && _hasInOut;

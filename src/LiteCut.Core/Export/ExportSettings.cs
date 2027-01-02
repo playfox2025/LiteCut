@@ -16,6 +16,10 @@ public sealed class ExportSettings
     public bool UseBitrate { get; set; }
     public int VideoBitrateKbps { get; set; }
     public int AudioBitrateKbps { get; set; } = 192;
+    /// <summary>视频编码器覆盖（ffmpeg -c:v）。空 = 按预设（CPU）；"auto" 由界面解析为推荐硬件编码器。</summary>
+    public string VideoEncoder { get; set; } = "";
+    /// <summary>对支持的输入用 -hwaccel auto 让 ffmpeg 优先硬件解码；滤镜图仍为软件滤镜。</summary>
+    public bool HardwareDecode { get; set; }
     public long StartUs { get; set; }
     public long EndUs { get; set; }
 

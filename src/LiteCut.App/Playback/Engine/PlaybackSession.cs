@@ -28,6 +28,9 @@ public sealed class PlaybackSession : IDisposable
         public bool Eos;
         public string? Error;
         public long FrameDurUs;
+        /// <summary>解码线程只把映射时间达到该 session 时间（含半帧容差）的帧入队；预取层用它挡住剪辑入点之前的帧。</summary>
+        public long BufferTargetUs;
+        public bool IsPrefetch;
         /// <summary>M6：原生解码帧未含容器旋转时要补的顺时针角度（0/90/180/270）。</summary>
         public int RotationCwDegrees;
         /// <summary>本轮 seek 生命周期内该图层的解码线程（每次 ApplySeek 重建；退出前先 join）。</summary>
@@ -52,6 +55,17 @@ public sealed class PlaybackSession : IDisposable
     private readonly ISessionClock _clock;
     private readonly PlaybackScheduler _scheduler = new();
     private readonly List<Layer> _layers = new();
+    // 即将越过剪辑边界时提前打开的新图层：只解码预卷，不进调度/合成，边界到达且就绪后直接转为活跃层。
+    private readonly List<Layer> _prefetchLayers = new();
+    private long _prefetchBoundaryUs = -1;
+    private long _prefetchFailedBoundaryUs = -1;
+    private long _prefetchSetupGen;
+    private long _prefetchSetupBoundaryUs = -1;
+    private bool _prefetchSetupInFlight;
+    private Thread? _prefetchSetupThread;
+    private const long PrefetchLeadUs = 3_800_000;
+    private const long PrefetchPausedHorizonUs = 30_000_000;
+    private const int PrefetchPaceMs = 33;
     private readonly Thread _tickThread;
     // M6 性能：调度线程原先是 4 ms 一步的忙等循环（Sleep(0)+SpinWait），暂停时也吃满一个核。
     // 改为高精度可等待定时器（Win10 1803+）阻塞等到下一步；创建失败则回退旧的自旋等待。
@@ -287,9 +301,11 @@ public sealed class PlaybackSession : IDisposable
         List<AutoResetEvent> wakes;
         lock (_gate)
         {
-            if (_layers.Count == 0) return;
-            wakes = new List<AutoResetEvent>(_layers.Count);
+            if (_layers.Count == 0 && _prefetchLayers.Count == 0) return;
+            wakes = new List<AutoResetEvent>(_layers.Count + _prefetchLayers.Count);
             foreach (var l in _layers)
+                if (l.Wake is not null) wakes.Add(l.Wake);
+            foreach (var l in _prefetchLayers)
                 if (l.Wake is not null) wakes.Add(l.Wake);
         }
         foreach (var w in wakes) { try { w.Set(); } catch { /* 图层刚被重建/释放 */ } }
@@ -346,6 +362,7 @@ public sealed class PlaybackSession : IDisposable
             }
             double ms = (Stopwatch.GetTimestamp() - sw) * 1000.0 / Stopwatch.Frequency;
             if (diagRead) Diag("ps-read-end", ("layer", layer.Key), ("ms", ms.ToString("0.0")), ("f", f is not null), ("pts", f?.PtsUs ?? 0), ("arr", f?.ArraySize ?? 0), ("sub", f?.SubresourceIndex ?? 0));
+            else if (DiagOn && ms > 15) Diag("ps-read-slow", ("layer", layer.Key), ("ms", ms.ToString("0.0")), ("frames", layer.Frames.Count), ("prefetch", layer.IsPrefetch));
             _decodeLatencyMs.Enqueue(ms);
             if (f is null)
             {
@@ -378,8 +395,7 @@ public sealed class PlaybackSession : IDisposable
             }
             // 两段式定位（M5/A5）：目标之前的帧由各层解码线程边解边处理，不阻塞 tick 线程。
             // 该层在缓冲阶段还没有画面时，第一帧（关键帧）先作为定位预览上屏；其余只丢并计数。
-            long bufferTarget;
-            lock (_gate) bufferTarget = _bufferTargetUs;
+            long bufferTarget = layer.BufferTargetUs;
             long layerHalfUs = layer.FrameDurUs > 0 ? layer.FrameDurUs / 2 : 16_667;
             if (sessionUs < bufferTarget - layerHalfUs)
             {
@@ -421,6 +437,16 @@ public sealed class PlaybackSession : IDisposable
                     EmitScene(bufferTarget);
                 }
                 else f.Dispose();
+                if (layer.IsPrefetch)
+                {
+                    // 预取层在到达缓冲目标前会从关键帧追到入点：按 30 fps 限速（比源帧率慢），
+                    // 给正在播放的图层让出硬件解码时间；提前 3.8 s 安排，约需 2 s 追完 60 帧。
+                    int sleepMs = (int)Math.Max(0, PrefetchPaceMs - ms);
+                    if (sleepMs > 0)
+                    {
+                        try { Thread.Sleep(sleepMs); } catch { }
+                    }
+                }
                 continue;
             }
             f.SessionPtsUs = sessionUs;
@@ -510,6 +536,9 @@ public sealed class PlaybackSession : IDisposable
             _clock.Pause();
             _stateInt = (int)EngineSessionState.Paused;
             _lastPresentedTicks = 0; // 暂停/预热点：恢复后的第一帧不把暂停时长算成帧间隔或停顿
+            // 暂停时就把下一段边界预热好：新 4K 硬解会话首次读帧会占住 GPU/驱动约 0.3–0.5s，
+            // 放在暂停预热点里发生不会掉帧；播放中只在前瞻窗口内启动。
+            MaybeSchedulePrefetch(_clock.PositionUs);
             return;
         }
         if (state == EngineSessionState.Paused && want)
@@ -611,6 +640,7 @@ public sealed class PlaybackSession : IDisposable
     private void StartLayerRebind(long target, bool pendingSeek)
     {
         List<Layer> toJoin;
+        List<Layer> prefetchToClear;
         lock (_sceneEmitGate)
         {
             lock (_gate)
@@ -637,9 +667,13 @@ public sealed class PlaybackSession : IDisposable
                     _lastPresentedTicks = 0;
                 }
                 toJoin = new List<Layer>();
+                prefetchToClear = new List<Layer>(_prefetchLayers);
+                _prefetchSetupGen++;
+                _prefetchSetupBoundaryUs = -1;
+                _prefetchSetupInFlight = false;
                 // 先放掉队列与当前帧持有的解码缓冲：各层 worker 可能正卡在 ReadSample 等空闲输出缓冲。
                 // 释放后才能 join 到正在 ReadFrame 的 worker；_sceneEmitGate 保证此刻没有预览上屏在引用 Shown。
-                foreach (var l in _layers)
+                foreach (var l in _layers.Concat(_prefetchLayers))
                 {
                     l.Stop = true;
                     if (l.Worker is not null) toJoin.Add(l);
@@ -659,6 +693,20 @@ public sealed class PlaybackSession : IDisposable
             var w = l.Worker;
             l.Worker = null;
             try { if (w is not null && w != Thread.CurrentThread) w.Join(); } catch { }
+        }
+        // 预取层不参与 RebuildLayersLocked 的活跃层复用：join 后释放解码器和唤醒句柄。
+        lock (_gate)
+        {
+            foreach (var l in prefetchToClear)
+            {
+                l.Decoder?.Dispose();
+                l.Decoder = null;
+                try { l.Wake?.Dispose(); } catch { }
+                l.Wake = null;
+            }
+            _prefetchLayers.Clear();
+            _prefetchBoundaryUs = -1;
+            _prefetchFailedBoundaryUs = -1;
         }
         if (_dispose) { lock (_gate) _seeking = false; return; }
         try { RebuildLayersLocked(target); }
@@ -797,7 +845,7 @@ public sealed class PlaybackSession : IDisposable
             if (existing != null && existing.Clip.ClipId == c.ClipId)
             {
                 existing.Clip = c;
-                lock (_gate) existing.Eos = false;
+                lock (_gate) { existing.Eos = false; existing.BufferTargetUs = targetSessionUs; }
                 continue;
             }
             if (existing != null)
@@ -821,6 +869,10 @@ public sealed class PlaybackSession : IDisposable
         }
         // 恢复“上层在前”的顺序：_layers[0] 是最顶层轨道；后续 leader 选择也按此顺序。
         lock (_gate) _layers.Sort((a, b) => b.Track.TrackIndex.CompareTo(a.Track.TrackIndex));
+        lock (_gate)
+        {
+            foreach (var l in _layers) l.BufferTargetUs = targetSessionUs;
+        }
 
         // 第二遍：按 DecodeGroupKey 分组，每组第一个轨道图层为 leader 并负责解码，其余只镜像。
         var leaders = new Dictionary<(string, long, long, long, double, int, int), Layer>();
@@ -940,14 +992,407 @@ public sealed class PlaybackSession : IDisposable
         // 与各层解码线程的“关键帧预览上屏”串行：否则预览事件可能正在读 layer.Shown，
         // 而 tick 线程消费队列时替换/释放了旧 Shown。
         long timelineUs = _snapshot.FromUs + nowUs;
-        bool boundary;
+        List<Layer>? removed = null;
+        bool rebind = false;
         lock (_sceneEmitGate)
         {
-            boundary = !LayersCoverTimeline(timelineUs);
-            if (!boundary) TickAtCore(nowUs);
+            if (LayersCoverTimeline(timelineUs))
+            {
+                TickAtCore(nowUs);
+            }
+            else if (TryActivateBoundaryLocked(timelineUs, out var gone, out var added))
+            {
+                removed = gone;
+                if (DiagOn)
+                {
+                    string detail;
+                    lock (_gate) detail = string.Join("|", _layers.Select(l => l.Key + ":" + l.Frames.Count + ":" + (l.Decoder?.Backend ?? "none")));
+                    Diag("ps-activate", ("tl", timelineUs), ("added", string.Join("|", added.Select(l => l.Clip.ClipId))),
+                        ("removed", string.Join("|", gone.Select(l => l.Clip.ClipId))), ("layers", detail));
+                }
+                TickAtCore(nowUs);
+            }
+            else
+            {
+                rebind = true;
+            }
         }
         // join 旧 worker 必须在释放 _sceneEmitGate 之后进行（worker 的预览上屏也要拿这把锁）。
-        if (boundary) RebindAtBoundary(timelineUs);
+        if (rebind)
+        {
+            RebindAtBoundary(timelineUs);
+            MaybeSchedulePrefetch(timelineUs);
+            return;
+        }
+        if (removed is { Count: > 0 })
+        {
+            foreach (var l in removed) { try { l.Wake?.Set(); } catch { } }
+            foreach (var l in removed)
+            {
+                var w = l.Worker;
+                l.Worker = null;
+                try { if (w is not null && w != Thread.CurrentThread) w.Join(); } catch { }
+                try { l.Decoder?.Dispose(); } catch { }
+                l.Decoder = null;
+                try { l.Wake?.Dispose(); } catch { }
+                l.Wake = null;
+            }
+        }
+        MaybeSchedulePrefetch(timelineUs);
+    }
+
+    /// <summary>
+    /// 边界增量切换（调用方持有 _sceneEmitGate）：保留未受影响的活跃层（时钟、队列、当前帧都不动），
+    /// 移除已不可见的层，并把下一段已预取且就绪的层转为活跃层。任何不确定情况都返回 false 让调用方走整套重绑。
+    /// </summary>
+    private bool TryActivateBoundaryLocked(long timelineUs, out List<Layer> removed, out List<Layer> added)
+    {
+        removed = new List<Layer>();
+        added = new List<Layer>();
+        var visible = new List<(PlaybackTrack Track, PlaybackClip Clip)>();
+        foreach (var track in _snapshot.VideoTracks)
+        {
+            var clip = PlaybackSnapshot.ClipAt(track, timelineUs);
+            if (IsUsableVideo(clip)) visible.Add((track, clip!));
+        }
+
+        lock (_gate)
+        {
+            foreach (var l in _layers)
+            {
+                bool still = false;
+                foreach (var v in visible)
+                    if (v.Track.TrackId == l.Track.TrackId && v.Clip.ClipId == l.Clip.ClipId) { still = true; break; }
+                if (!still) removed.Add(l);
+            }
+            // 保留层的 leader 若正在退出，镜像层会悬空 → 整套重绑。
+            foreach (var l in _layers)
+            {
+                if (removed.Contains(l)) continue;
+                if (l.MirrorOf is not null && removed.Contains(l.MirrorOf)) return false;
+            }
+            var usedPrefetch = new List<Layer>();
+            foreach (var v in visible)
+            {
+                bool kept = false;
+                foreach (var l in _layers)
+                    if (!removed.Contains(l) && l.Track.TrackId == v.Track.TrackId && l.Clip.ClipId == v.Clip.ClipId)
+                    {
+                        kept = true;
+                        break;
+                    }
+                if (kept) continue;
+                Layer? pf = null;
+                foreach (var p in _prefetchLayers)
+                    if (p.Track.TrackId == v.Track.TrackId && p.Clip.ClipId == v.Clip.ClipId) { pf = p; break; }
+                if (pf is null || pf.Stop || pf.Worker is null || pf.Error is not null) return false;
+                if (pf.Frames.Count < _prebufferFrames && !pf.Eos) return false;
+                if (!usedPrefetch.Contains(pf)) usedPrefetch.Add(pf);
+            }
+
+            // 全部就绪：只动变化轨道。
+            foreach (var l in removed)
+            {
+                l.Stop = true;
+                foreach (var f in l.Frames) f.Dispose();
+                l.Frames.Clear();
+                if (l.MirrorOf is null) l.Shown?.Dispose();
+                l.Shown = null;
+                l.Eos = false;
+                _layers.Remove(l);
+                _scheduler.ResetLayer(l.Track.TrackId);
+            }
+            foreach (var pf in usedPrefetch)
+            {
+                _prefetchLayers.Remove(pf);
+                _layers.Add(pf);
+                added.Add(pf);
+                _scheduler.ResetLayer(pf.Track.TrackId);
+            }
+            if (added.Count > 0)
+            {
+                _layers.Sort((a, b) => b.Track.TrackIndex.CompareTo(a.Track.TrackIndex));
+                foreach (var l in added)
+                {
+                    var dec = l.Decoder;
+                    if (dec is null) continue;
+                    BackendSummary = dec.Backend;
+                    CodedWidth = dec.CodedWidth;
+                    CodedHeight = dec.CodedHeight;
+                    int fn = dec.FpsNum > 0 ? dec.FpsNum : l.Clip.FpsNum;
+                    int fd = dec.FpsNum > 0 ? dec.FpsDen : l.Clip.FpsDen;
+                    if (fn > 0) { FpsNum = fn; FpsDen = fd > 0 ? fd : 1; }
+                }
+            }
+            if (_prefetchLayers.Count == 0) _prefetchBoundaryUs = -1;
+            return true;
+        }
+    }
+
+    private long FindNextBoundary(long timelineUs)
+    {
+        long next = long.MaxValue;
+        foreach (var track in _snapshot.VideoTracks)
+            foreach (var c in track.Clips)
+            {
+                if (!IsUsableVideo(c)) continue;
+                if (c.StartUs > timelineUs && c.StartUs < next) next = c.StartUs;
+                if (c.EndUs > timelineUs && c.EndUs < next) next = c.EndUs;
+            }
+        if (next == long.MaxValue) return -1;
+        long end = _snapshot.FromUs + _endSessionUs;
+        return next <= end ? next : -1;
+    }
+
+    private Layer? TryCreatePrefetchLayer(PlaybackTrack track, PlaybackClip clip, long boundaryTimelineUs)
+    {
+        long targetSessionUs = boundaryTimelineUs - _snapshot.FromUs;
+        long sourceUs = PlaybackSnapshot.TimelineUsToSourceUs(clip, boundaryTimelineUs);
+        IVideoDecoder? dec = null;
+        try
+        {
+            dec = CreateDecoder(clip);
+            dec.Seek(sourceUs);
+        }
+        catch (Exception ex)
+        {
+            LastError = ex.ToString();
+            try { dec?.Dispose(); } catch { }
+            return null;
+        }
+        int fn = dec.FpsNum > 0 ? dec.FpsNum : clip.FpsNum;
+        int fd = dec.FpsNum > 0 ? dec.FpsDen : clip.FpsDen;
+        if (fn <= 0) { fn = _snapshot.FpsNum; fd = _snapshot.FpsDen; }
+        if (fd <= 0) fd = 1;
+        var layer = new Layer
+        {
+            Key = track.TrackId,
+            Track = track,
+            Clip = clip,
+            Decoder = dec,
+            FrameDurUs = (long)Math.Round(fd * 1_000_000.0 / fn),
+            BufferTargetUs = targetSessionUs,
+            IsPrefetch = true,
+            RotationCwDegrees = SourceRotationCw(clip, dec),
+            Wake = new AutoResetEvent(false),
+        };
+        layer.Worker = new Thread(() => DecodeLayer(layer)) { IsBackground = true, Name = "LiteCut.Playback.Prefetch." + layer.Key };
+        return layer;
+    }
+
+    private void CancelPrefetch()
+    {
+        List<Layer> toJoin;
+        lock (_gate)
+        {
+            toJoin = new List<Layer>(_prefetchLayers);
+            foreach (var l in toJoin)
+            {
+                l.Stop = true;
+                foreach (var f in l.Frames) f.Dispose();
+                l.Frames.Clear();
+                l.Shown?.Dispose();
+                l.Shown = null;
+            }
+            _prefetchLayers.Clear();
+            _prefetchBoundaryUs = -1;
+            _prefetchFailedBoundaryUs = -1;
+            _prefetchSetupGen++;
+            _prefetchSetupBoundaryUs = -1;
+            _prefetchSetupInFlight = false;
+        }
+        foreach (var l in toJoin) { try { l.Wake?.Set(); } catch { } }
+        foreach (var l in toJoin)
+        {
+            var w = l.Worker;
+            l.Worker = null;
+            try { if (w is not null && w != Thread.CurrentThread) w.Join(); } catch { }
+            try { l.Decoder?.Dispose(); } catch { }
+            l.Decoder = null;
+            try { l.Wake?.Dispose(); } catch { }
+            l.Wake = null;
+        }
+    }
+
+    /// <summary>
+    /// 播放时提前 2.5 s 为下一道图层边界（叠加层进入/退出、顺序换段、空隙结束）打开将要进入的图层并预卷；
+    /// 边界到达时若已就绪，由 TryActivateBoundaryLocked 增量接入，时钟不停、其他图层不受影响。
+    /// </summary>
+    private void MaybeSchedulePrefetch(long timelineUs)
+    {
+        if (_dispose) return;
+        long boundary = FindNextBoundary(timelineUs);
+        bool setupSame, setupAny, registered;
+        lock (_gate)
+        {
+            if (_prefetchFailedBoundaryUs != boundary) _prefetchFailedBoundaryUs = -1;
+            setupAny = _prefetchSetupInFlight;
+            setupSame = _prefetchSetupInFlight && _prefetchSetupBoundaryUs == boundary;
+            registered = _prefetchLayers.Count > 0;
+        }
+        if (boundary < 0)
+        {
+            if (registered || setupAny) CancelPrefetch();
+            else lock (_gate) _prefetchBoundaryUs = -1;
+            return;
+        }
+        if (setupSame) return;
+
+        var incoming = new List<(PlaybackTrack Track, PlaybackClip Clip)>();
+        lock (_gate)
+        {
+            foreach (var track in _snapshot.VideoTracks)
+            {
+                var clip = PlaybackSnapshot.ClipAt(track, boundary);
+                if (!IsUsableVideo(clip)) continue;
+                bool active = false;
+                for (int i = 0; i < _layers.Count; i++)
+                    if (_layers[i].Track.TrackId == track.TrackId && _layers[i].Clip.ClipId == clip!.ClipId) { active = true; break; }
+                if (!active) incoming.Add((track, clip!));
+            }
+        }
+        if (incoming.Count == 0)
+        {
+            if (registered || setupAny) CancelPrefetch();
+            return;
+        }
+        bool paused = (EngineSessionState)_stateInt != EngineSessionState.Playing;
+        long allowedLead = paused ? PrefetchPausedHorizonUs : PrefetchLeadUs;
+        if (boundary - timelineUs > allowedLead)
+        {
+            bool keepRegistered, keepSetup;
+            lock (_gate)
+            {
+                keepRegistered = _prefetchLayers.Count > 0 && _prefetchBoundaryUs == boundary;
+                keepSetup = _prefetchSetupInFlight && _prefetchSetupBoundaryUs == boundary;
+            }
+            if (!keepRegistered && !keepSetup && (registered || setupAny)) CancelPrefetch();
+            return;
+        }
+        lock (_gate)
+        {
+            if (_prefetchFailedBoundaryUs == boundary) return;
+        }
+
+        bool matches;
+        lock (_gate)
+        {
+            matches = _prefetchLayers.Count == incoming.Count && _prefetchBoundaryUs == boundary;
+            if (matches)
+            {
+                foreach (var v in incoming)
+                {
+                    bool found = false;
+                    for (int i = 0; i < _prefetchLayers.Count; i++)
+                        if (_prefetchLayers[i].Track.TrackId == v.Track.TrackId && _prefetchLayers[i].Clip.ClipId == v.Clip.ClipId)
+                        {
+                            found = true;
+                            break;
+                        }
+                    if (!found) { matches = false; break; }
+                }
+            }
+        }
+        if (matches) return;
+
+        // 若有一组旧预取（或旧的后台 setup）不匹配当前边界，先作废。
+        if (registered || setupAny) CancelPrefetch();
+
+        // 解码器打开 + Seek 可能耗时几十到几百毫秒，必须离开 tick 线程；否则预取本身会造成画面停顿。
+        var copy = incoming.ToList();
+        lock (_gate)
+        {
+            if (_dispose || _seeking) return;
+            _prefetchSetupGen++;
+            long gen = _prefetchSetupGen;
+            _prefetchSetupBoundaryUs = boundary;
+            _prefetchSetupInFlight = true;
+            _prefetchBoundaryUs = boundary;
+            var th = new Thread(() => SetupPrefetch(copy, boundary, gen))
+            {
+                IsBackground = true,
+                Name = "LiteCut.Playback.PrefetchSetup",
+            };
+            _prefetchSetupThread = th;
+            try { th.Start(); }
+            catch (Exception ex)
+            {
+                LastError = ex.ToString();
+                _prefetchSetupInFlight = false;
+                _prefetchSetupBoundaryUs = -1;
+                _prefetchBoundaryUs = -1;
+                _prefetchSetupThread = null;
+                _prefetchFailedBoundaryUs = boundary;
+            }
+        }
+    }
+
+    private void SetupPrefetch(List<(PlaybackTrack Track, PlaybackClip Clip)> incoming, long boundary, long gen)
+    {
+        var created = new List<Layer>();
+        bool failed = false;
+        foreach (var v in incoming)
+        {
+            bool current;
+            lock (_gate) current = gen == _prefetchSetupGen && !_dispose && !_seeking && _seekGen == _appliedSeekGen;
+            if (!current) { failed = true; break; }
+            var pf = TryCreatePrefetchLayer(v.Track, v.Clip, boundary);
+            if (pf is null) { failed = true; break; }
+            created.Add(pf);
+        }
+
+        bool discard = failed;
+        bool discardLate = false;
+        lock (_gate)
+        {
+            if (gen != _prefetchSetupGen || _dispose || _seeking || _seekGen != _appliedSeekGen)
+            {
+                discardLate = true;
+            }
+            else if (!failed)
+            {
+                _prefetchSetupInFlight = false;
+                _prefetchSetupBoundaryUs = -1;
+                _prefetchBoundaryUs = boundary;
+                foreach (var l in created)
+                {
+                    _prefetchLayers.Add(l);
+                    try { l.Worker!.Start(); }
+                    catch (Exception ex)
+                    {
+                        l.Worker = null;
+                        l.Error = ex.Message;
+                        LastError = ex.ToString();
+                    }
+                }
+            }
+            else
+            {
+                _prefetchSetupInFlight = false;
+                _prefetchSetupBoundaryUs = -1;
+                _prefetchFailedBoundaryUs = boundary;
+                if (_prefetchLayers.Count == 0) _prefetchBoundaryUs = -1;
+            }
+        }
+
+        if (discard || discardLate)
+        {
+            foreach (var l in created)
+            {
+                l.Stop = true;
+                try { l.Decoder?.Dispose(); } catch { }
+                l.Decoder = null;
+                try { l.Wake?.Dispose(); } catch { }
+                l.Wake = null;
+            }
+        }
+
+        if (!discard && !discardLate && DiagOn)
+            Diag("ps-prefetch", ("tl", boundary), ("clips", string.Join("|", created.Select(l => l.Clip.ClipId))));
+        lock (_gate)
+        {
+            if (ReferenceEquals(_prefetchSetupThread, Thread.CurrentThread)) _prefetchSetupThread = null;
+        }
     }
 
     private void TickAtCore(long nowUs)
@@ -1142,7 +1587,10 @@ public sealed class PlaybackSession : IDisposable
             lock (_gate)
             {
                 _wantPlaying = false;
-                foreach (var l in _layers)
+                _prefetchSetupGen++;
+                _prefetchSetupBoundaryUs = -1;
+                _prefetchSetupInFlight = false;
+                foreach (var l in _layers.Concat(_prefetchLayers))
                 {
                     l.Stop = true;
                     if (l.Worker is not null) toSignal.Add(l);
@@ -1156,9 +1604,19 @@ public sealed class PlaybackSession : IDisposable
         catch { }
         foreach (var l in toSignal) { try { l.Wake?.Set(); } catch { } }
         try { if (Thread.CurrentThread != _tickThread) _tickThread.Join(1500); } catch { }
+        Thread? setupThread;
+        lock (_gate) setupThread = _prefetchSetupThread;
+        if (setupThread is not null && setupThread != Thread.CurrentThread)
+        {
+            try { setupThread.Join(); } catch { }
+        }
         // tick 线程停下后不会再创建新 worker：重新取一次清单，逐个 join（join 前再 Set 一次防止漏叫醒）。
         List<Layer> all;
-        lock (_gate) all = _layers.ToList();
+        lock (_gate)
+        {
+            all = new List<Layer>(_layers);
+            all.AddRange(_prefetchLayers);
+        }
         foreach (var l in all) { try { l.Wake?.Set(); } catch { } }
         foreach (var l in all)
         {
@@ -1172,7 +1630,7 @@ public sealed class PlaybackSession : IDisposable
         try { if (_tickTimer != IntPtr.Zero) { CloseHandle(_tickTimer); _tickTimer = IntPtr.Zero; } } catch { }
         lock (_gate)
         {
-            foreach (var l in _layers)
+            foreach (var l in _layers.Concat(_prefetchLayers))
             {
                 foreach (var f in l.Frames) f.Dispose();
                 l.Frames.Clear();
@@ -1184,6 +1642,9 @@ public sealed class PlaybackSession : IDisposable
                 l.Wake = null;
             }
             _layers.Clear();
+            _prefetchLayers.Clear();
+            _prefetchBoundaryUs = -1;
+            _prefetchFailedBoundaryUs = -1;
         }
     }
 }

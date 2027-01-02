@@ -4,7 +4,7 @@
         xmlns:loc="clr-namespace:LiteCut.App.I18n"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[export.title]}"
-        Width="760" Height="660" MinWidth="700" MinHeight="620"
+        Width="760" Height="750" MinWidth="700" MinHeight="700"
         WindowStyle="None" ResizeMode="CanResize"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         UseLayoutRounding="True" SnapsToDevicePixels="True">
@@ -133,6 +133,23 @@
                     <TextBlock Grid.Column="5" VerticalAlignment="Center" Margin="6,0,0,0" Text="kbps"
                                Foreground="{DynamicResource Skin.TextSecondary}" />
                 </Grid>
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="110" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" VerticalAlignment="Center"
+                               Text="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[export.encoder]}" />
+                    <ComboBox x:Name="EncoderCombo" Grid.Column="1" Width="280"
+                              SelectionChanged="EncoderCombo_SelectionChanged" />
+                </Grid>
+                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                    <CheckBox x:Name="HwDecodeCheck" VerticalAlignment="Center" IsChecked="True"
+                              Content="{Binding Source={x:Static loc:LocalizationSource.Current}, Path=[export.hwDecode]}" />
+                    <TextBlock x:Name="AccelHint" Margin="14,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap"
+                               Foreground="{DynamicResource Skin.TextSecondary}" />
+                </StackPanel>
                 <TextBlock x:Name="ValidationText" Margin="0,8,0,0" TextWrapping="Wrap"
                            Foreground="{DynamicResource Skin.ClipSelected}" />
             </StackPanel>

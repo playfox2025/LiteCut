@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.Pipes;
 using System.IO;
 using System.Windows;
@@ -29,12 +30,38 @@ public partial class App : Application
     public static List<string> StartupNotices { get; } = new();
 
     private static Mutex? _instanceMutex;
+    private static readonly string InstanceSuffix = GetInstanceSuffix();
+    private static string MutexName => "LiteCut.SingleInstance.v1" + InstanceSuffix;
+    private static readonly string PipeName = "LiteCut.IPC" + InstanceSuffix;
     private readonly Stopwatch _watch = new();
     private bool _crashDialogVisible;
+
+    /// <summary>自动化测试用：LITECUT_INSTANCE_SUFFIX 给单实例互斥体和命名管道加后缀，避免与用户正在运行的 LiteCut 冲突。</summary>
+    private static string GetInstanceSuffix()
+    {
+        var raw = Environment.GetEnvironmentVariable("LITECUT_INSTANCE_SUFFIX");
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var clean = new string(raw.Where(char.IsLetterOrDigit).Take(24).ToArray());
+        return clean.Length == 0 ? "" : "." + clean;
+    }
+
+    /// <summary>自动化测试用：LITECUT_WINDOW_X/Y/W/H 在首次 Show 前把窗口放到指定屏幕（DIP），且不抢焦点。</summary>
+    private static bool TryReadTestWindowRect(out double x, out double y, out double w, out double h)
+    {
+        x = y = w = h = 0;
+        var inv = CultureInfo.InvariantCulture;
+        if (!double.TryParse(Environment.GetEnvironmentVariable("LITECUT_WINDOW_X"), NumberStyles.Float, inv, out x) ||
+            !double.TryParse(Environment.GetEnvironmentVariable("LITECUT_WINDOW_Y"), NumberStyles.Float, inv, out y) ||
+            !double.TryParse(Environment.GetEnvironmentVariable("LITECUT_WINDOW_W"), NumberStyles.Float, inv, out w) ||
+            !double.TryParse(Environment.GetEnvironmentVariable("LITECUT_WINDOW_H"), NumberStyles.Float, inv, out h))
+            return false;
+        return w >= 640 && h >= 480;
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         _watch.Start();
-        _instanceMutex = new Mutex(true, "LiteCut.SingleInstance.v1", out var createdNew);
+        _instanceMutex = new Mutex(true, MutexName, out var createdNew);
         if (!createdNew)
         {
             TryForwardToExisting(e.Args);
@@ -125,6 +152,15 @@ public partial class App : Application
             Log.Warn("probe-init-failed", ("exception", ex));
         }
         var window = new MainWindow();
+        if (TryReadTestWindowRect(out var testX, out var testY, out var testW, out var testH))
+        {
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left = testX;
+            window.Top = testY;
+            window.Width = testW;
+            window.Height = testH;
+            window.ShowActivated = false;
+        }
         Mark("window-ctor");
         MainWindow = window;
         window.Show();
@@ -158,8 +194,6 @@ public partial class App : Application
     }
 
     // ---------------- 单实例转发（v0.3 UI-4） ----------------
-
-    private const string PipeName = "LiteCut.IPC";
 
     private static void TryForwardToExisting(string[] args)
     {

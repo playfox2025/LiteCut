@@ -123,6 +123,9 @@ public sealed class PlaybackScheduler
     /// <summary>清空调度状态（拖动/重播/换素材时调用）：下次出帧会重新算 FrameChanged。</summary>
     public void Reset() => _states.Clear();
 
+    /// <summary>只清一个图层的调度状态：边界处该轨换了一段剪辑（或新增/移除）时调用，其他图层保持连续。</summary>
+    public void ResetLayer(string layerKey) => _states.Remove(layerKey);
+
     /// <summary>预卷就绪判断：所有图层队列里的帧数都达到目标值（没有图层视为就绪）。</summary>
     public static bool IsPrebuffered(IReadOnlyList<int> queuedCounts, int targetFrames)
     {

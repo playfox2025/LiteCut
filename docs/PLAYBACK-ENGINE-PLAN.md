@@ -646,3 +646,36 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
   - 跨段回归 `pb-boundary-after-seekfix`（boundary_2clip_4k，播 10s）：`ok=true firstFrameMs=218.4 bufferMs=33.6 decoded=601 presented=595 dropped=0 superseded=0 stalls=3 maxGapMs=40.7 underrun=0 audio=mix`，无黑屏/漂移。
 - 构建 Release 0 警告 0 错误；全量测试 **130/130**（4.7s）。未升版本号（按用户口径这是 bugfix）：仍基于 `Alpha_v0.9.6`，加小修复尾缀 `Alpha_v0.9.6-01021644`（01-02 16:44）；`AssemblyVersion`/`FileVersion` 保持 `0.9.6.0`。
 - 证据：`.out\evidence\playback-engine\nle-perf-2027-01-02\seek-sync-2027-01-02\`（`seek-bug-prefix-1`、`seek-fix-1`、`seek-bug-tap-prefix-1`、`seek-fix-tap-1`、`pb-boundary-after-seekfix` 的 `result.json`/`applog.txt`、tap.raw 与参考 raw、`measure_seek_sync.ps1`、`measure_playback.ps1`）。
+
+---
+
+## §38 2027-01-02（Alpha_v0.9.7）：1080p 上叠未对齐 4K 素材，切入 4K 时约 0.5 s 卡顿
+
+- **用户验收复现**：用户把 4K 素材叠在 1080p 主轨上方、两者时间没完全对齐，从 1080p 播到 4K 机位时约有 0.5 s 卡顿。新建夹具 `.tmp\nle-perf\fixtures\overlay_misaligned_pip_4k.lcproj`（V1 `hand_1920x1080_60` 0–20 s；V2 本地复制的 `nana_local` 3840×2160@60 在 4–10 s 以小窗叠加、源入点 6 s；A1 真音轨；序列 3440×1440@60）。
+- **基线证据** `overlay-base-pip`（`LITECUT_PB_DIAG=1`，默认队列 6/预缓冲 4）：`firstFrameMs=171.9 bufferMs=13.0 decoded=1195 presented=1165 dropped=0 superseded=2 stalls=5 maxGapMs=139.7 underrun=0`。日志在 `tl=4,000,901us` 到达 V2 入点后先 `ps-buffering` 再 `ps-play bufferReadyMs=473.09`（播放状态 `Playing→Starting→Buffering→Playing`）；10 s 处退场的重绑 `bufferReadyMs=13.02`。根因是旧策略在每次图层集合变化时调用 `StartLayerRebind`：停掉全部活跃层与时钟、join 旧 worker，再对 4K 新层打开/定位解码器；nana 本地 H.264 GOP 为 5 s、60 fps，入点 6 s 位于 GOP 后 1 s，新解码器要解并丢弃前面 60 帧才能产出目标帧。实测抢占/等待约 0.35–0.45 s，加上预缓冲就表现为 0.5 s 卡住。
+- **走过并否决的方案**：①仅把调度线程不阻塞的异步预取（仍与活跃层并发抢 NVDEC）→ `overlay-fix2-pip` `stalls=10 maxGapMs=77.3`，`ps-read-slow` 显示 V2 首读 22–112 ms、V1 也被拖到 41 ms；②按每帧 33 ms 限速追帧、提前 3.8 s 窗口，但播放中打开新 4K 硬解会话仍会拖住当前层（`overlay-fix5-pip` `stalls=5 maxGapMs=76.5`；晚入点夹具 `overlay-fix5-late` `stalls=15 maxGapMs=133.1`）；③预取改用 MF 软件解码让出 NVDEC → `overlay-fix4-pip` `stalls=122 maxGapMs=224.8 cpu≈329%`，软件解码本身跟不上 4K60，放弃。结论：**新 4K 解码会话必须在暂停/预热期就建好**，播放中只做已就绪层的接入。
+- **最终实现**（`src\LiteCut.App\Playback\Engine\PlaybackSession.cs`，+487 行）：
+  - 新增 `_prefetchLayers`、`_prefetchBoundaryUs`、`Layer.BufferTargetUs/IsPrefetch`；`MaybeSchedulePrefetch` 在 `Pause`/Tick 中计算下一剪辑边界：暂停/预热期前瞻 30 s（`PrefetchPausedHorizonUs=30_000_000`），播放中提前 3.8 s（`PrefetchLeadUs=3_800_000`）。
+  - 解码器创建/定位放到独立预取线程（`_prefetchSetupThread` + `_prefetchSetupGen` 代际取消，Dispose 会 join）；预取层不进调度与合成，在追到入点前按 `PrefetchPaceMs=33` 限速（约 30 fps），给活跃层让出硬件解码时间；其帧进独立队列但到点前不入调度。
+  - 到达边界时 `TryActivateBoundaryLocked` 把就绪的预取层**增量转为活跃层**，只替换消失/新增的层；未换的层继续在自己的 worker 上解码，时钟不停。`PlaybackScheduler.ResetLayer` 清理换层键的上一帧状态并重置 `_lastPresentedTicks`，避免把边界误计成停顿；预取未就绪/失败则回退原 `StartLayerRebind`（保证不黑屏）。
+  - 全量 seek 仍走 `ApplySeek→StartLayerRebind`（旧约定不变）；`CancelPrefetch`、`StartLayerRebind`、`Dispose` 统一收尾预取 worker/解码器/唤醒句柄。
+- **验证**（隔离实例/副屏，用户正在运行的实例 PID 34440 未受影响）：
+  - 最终版 `overlay-fix6-pip`：`ok=true firstFrameMs=182.9 bufferMs=176.9 decoded=1211 presented=1195 dropped=0 superseded=0 stalls=1 maxGapMs=43.8 underrun=0 sceneLayers=1205 sceneBlits=845 wsMax=538.6MB cpuAvg=106.5% gpuAvg=23.2% gpuMemMax=3061MB`；唯一 stall 是启动首帧，4 s/10 s 边界不再有 70–140 ms 大缺口。`overlay-fix6-late`（V2 12–18 s 入点，真正在稳态播放中预取）同样通过，边界前后 `ps-activate` 增量接入，无大缺口。
+  - 回归（`reg-*`，均 `ok=true underrun=0 dropped=0 superseded=0`）：`reg-boundary`（1080p→4K 顺序跨段）`firstFrame=153.3 buffer=146.7 decoded=608 presented=602 stalls=2 maxGap=46.8ms`；`reg-boundary-diag` 边界前 17:38:10.945→.969 连帧间隔 24 ms，`ps-prefetch`→`ps-activate`，无 `ps-read-slow`；`reg-overlay-full`（全屏 4K 叠层机位切换）`130.8/120.9ms decoded=969 presented=963 stalls=1 maxGap=42.6ms`；`reg-stress5`（3×4K+主轨+手部小窗镜像）`264.2/247.6 decoded=1488 presented=2450 stalls=0 maxGap=21.0ms gpuMemMax=3323MB`；`reg-target2`（4K 主 + 1080p 小窗）`170.8/157.7 decoded=984 presented=972 stalls=1 maxGap=31.6ms`；`reg-replay`（2580×1080@60 HEVC 实拍）`300.0/292.2 decoded=607 presented=601 stalls=0 maxGap=20.3ms`。
+  - Release 构建 0 警告 0 错误；全量测试 **133/133**（5.4 s）。
+- **限制**：暂停/预热期只预取暂停点之后 30 s 内最近的边界；更远边界会在靠近时于播放中准备，仍可能出现一次解码器建立引起的短卡顿（典型 40–80 ms）。5 路**不同源** 4K60 的总解码吞吐仍受 NVDEC 上限（约 280 fps），不在本轮解决范围。
+- 证据：`.out\evidence\playback-engine\nle-perf-2027-01-02\v097-2027-01-02\`（`runs\overlay-*`、`runs\reg-*` 的 `result.json`/`applog.txt`、`make_overlay_fixture.py`、`measure_playback.ps1` 与夹具）。
+
+## §39 2027-01-02（Alpha_v0.9.7）：GPU 导出配置（编码器选择、硬件解码、持久化）与隔离验收
+
+- **新增** `src\LiteCut.Core\Export\ExportHardware.cs`：`ExportEncoderOption` + `Probe`/`Resolve`/`IsAvailable`。打开导出窗口时并行探测 `h264_nvenc`、`hevc_nvenc`、`h264_qsv`、`hevc_qsv`、`h264_amf`、`hevc_amf`（各起一次本机 ffmpeg 做微型编码，结果缓存）；`libx264`/`libx265` 恒可用，`auto` 永远可用并映射到当前最佳可用项（本机 RTX 3060 Ti → `h264_nvenc`），不可用项在 UI 里禁用/回退。
+- **设置**（`ExportSettings` / `Preferences`，随导出窗口写入 `.tmp\publish\Config\preferences.json`）：`exportEncoder`（默认 `auto`，Normalize 非法值回退）与 `exportHardwareDecode`（默认 `true`）；旧偏好文件缺字段时按默认加载。`ExportWindow.xaml(.cs)` 增加编码器下拉、硬件解码勾选框、可用性/回退说明行；`PresetHint` 实时显示最终编码器（如 `容器 MP4 · 编码 h264_nvenc`），三语 `Strings.*.json` 补齐键；`-hwaccel auto` 会插到对应 `-i` 前。
+- **参数映射**（`ExportPlanner`）：NVENC（H.264/HEVC）`-preset p5 -tune hq -rc vbr -cq <Crf> -b:v 0`，HEVC 加 `-tag:v hvc1`；QSV `-global_quality <Crf>`；AMF `-rc cqp -qp_i/-qp_p <Crf>`；CPU H.264 维持原 `libx264` 参数，HEVC 用 `libx265 -preset medium -tag:v hvc1`；VP9 预设不被硬件覆盖。加速开关关闭时不加 `-hwaccel`。滤镜、合成、文字栅格化仍走 CPU，本轮只加速解码与编码。
+- **测试**：`tests\LiteCut.Tests\ExportTests.cs` 新增 3 条（各 GPU 编码器参数与 `-hwaccel` 位置/开关、真实本机 ffmpeg 探测与回退、偏好持久化/非法值归一化）并更新 6 条旧断言（`auto` 在 3060 Ti 上解析为 `h264_nvenc`）；首次 132/133 后正确修正两条断言（`-hwaccel` 位置受音频输入干扰、AMF 用自身预设 CRF），最终 **133/133（5.4 s）**；Release 构建 0 警告 0 错误（3.32 s）。
+- **实测**（全部走副屏隔离实例：`LITECUT_INSTANCE_SUFFIX=nleperf`、`LITECUT_WINDOW_X=-1920`、窗口 1500×880，不抢焦点、不杀用户正在运行的 `LiteCut.exe` PID 34440；使用 `measure_export_nle.ps1` 与 `measure_playback.ps1`）：
+  - `export-nvenc-8s-b`（auto→h264_nvenc，导出窗口提示 `容器 MP4 · 编码 h264_nvenc`）：`ok=true exportClickToDoneMs≈16195`、`errorText` 空、进度 30 个采样单调平滑，输出 25,736,724 B；ffprobe 复核 8.00 s / 3440×1440@60 / H.264 Main `avc1` yuv420p bt709 25,526 kb/s + AAC 48 kHz stereo 195 kb/s，编码器 tag `h264_nvenc`；解码 0 错误。单独抽帧查看 `export_nvenc_frame_1s.png`：右下角 PiP 完整、主画面正常。
+  - `export-hevc-nvenc-8s`（手动偏好 `hevc_nvenc` + 硬解开）：15,717 ms、提示 `hevc_nvenc`、错误空，输出 20,526,824 B；ffprobe：HEVC Main `hvc1` yuv420p 3440×1440@60 20,316 kb/s + AAC 48 kHz stereo，tag `hevc_nvenc`，解码 0 错误。另用 lavfi 1 s 小样本验证真实 `-c:v hevc_nvenc ... -tag:v hvc1 -movflags +faststart`。
+  - `export-cpu-x264-8s-b`（手动 `libx264` + 硬解关）：35,966 ms、提示 `libx264`、输出 11,824,754 B。相对 CPU 基线约 **2.2×**（16.2 s vs 36.0 s，同 8 s / 3440×1440@60 项目）。
+  - 首次 `export-cpu-x264-8s` 因自动化偶发抓到无标题瞬态窗口报 `export controls not found`（脚本已加标题匹配加入 `Export|导出` 后重跑通过）；失败结果保留在证据里。
+- **隔离支持**：`src\LiteCut.App\App.xaml.cs` 仅在测试环境变量存在时把单实例 Mutex/管道名加后缀（`LITECUT_INSTANCE_SUFFIX`），并按 `LITECUT_WINDOW_X/Y/W/H` 放置窗口；正常启动默认行为不变。
+- **证据**：`.out\evidence\playback-engine\nle-perf-2027-01-02\v097-2027-01-02\`（`runs\export-*` 的 `result.json`/`applog.txt`、`measure_export_nle.ps1`、`export-out\export_hevc_nvenc_8s.mp4`、`export-out\export_nvenc_frame_1s.png`、`export-out\test_hevc_nvenc.mp4`）。

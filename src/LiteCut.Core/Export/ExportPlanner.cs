@@ -72,6 +72,7 @@ public static class ExportPlanner
                 }
                 else
                 {
+                    if (s.HardwareDecode) args.AddRange(["-hwaccel", "auto"]);
                     args.AddRange(["-ss", Sec(item.SourceStartUs), "-t", Sec(item.DurUs), "-i", item.Asset.Path]);
                 }
 
@@ -250,6 +251,7 @@ public static class ExportPlanner
         else
         {
             var ss = Sec(clipStart);
+            if (s.HardwareDecode && asset.HasVideo) args.AddRange(["-hwaccel", "auto"]);
             args.AddRange(["-ss", ss, "-t", dur, "-i", asset.Path]);
         }
     }
@@ -347,17 +349,64 @@ public static class ExportPlanner
         var preset = s.Preset;
         if (hasVideo && preset.VideoCodec != null)
         {
-            args.AddRange(["-c:v", preset.VideoCodec]);
-            if (preset.VideoExtraArgs != null) args.AddRange(SplitArgs(preset.VideoExtraArgs));
-            if (preset.DefaultCrf.HasValue && !s.UseBitrate)
+            var requested = preset.VideoCodec is "libx264" or "libx265"
+                ? (string.IsNullOrWhiteSpace(s.VideoEncoder) || s.VideoEncoder == "auto" ? preset.VideoCodec : s.VideoEncoder)
+                : preset.VideoCodec;
+            var family = requested switch
             {
-                args.AddRange(["-crf", s.Crf.ToString(CultureInfo.InvariantCulture)]);
-            }
-            else if (s.UseBitrate && s.VideoBitrateKbps > 0 && preset.SupportsBitrate)
+                "h264_nvenc" or "hevc_nvenc" => "nvenc",
+                "h264_qsv" or "hevc_qsv" => "qsv",
+                "h264_amf" or "hevc_amf" => "amf",
+                _ => "cpu",
+            };
+            if (family == "cpu")
             {
-                args.AddRange(["-b:v", s.VideoBitrateKbps.ToString(CultureInfo.InvariantCulture) + "k"]);
+                args.AddRange(["-c:v", requested]);
+                if (requested == preset.VideoCodec && preset.VideoExtraArgs != null)
+                {
+                    args.AddRange(SplitArgs(preset.VideoExtraArgs));
+                }
+                else
+                {
+                    // 用户把编码器从 x264 换成 x265（或反之）：沿用同一套 CRF/码率与 MP4 收尾参数。
+                    args.AddRange(["-preset", "medium"]);
+                    if (requested == "libx265" && preset.Extension is "mp4" or "mov") args.AddRange(["-tag:v", "hvc1"]);
+                    if (preset.Extension is "mp4" or "mov") args.AddRange(["-movflags", "+faststart"]);
+                }
+                if (preset.DefaultCrf.HasValue && !s.UseBitrate)
+                    args.AddRange(["-crf", s.Crf.ToString(CultureInfo.InvariantCulture)]);
+                else if (s.UseBitrate && s.VideoBitrateKbps > 0 && preset.SupportsBitrate)
+                    args.AddRange(["-b:v", s.VideoBitrateKbps.ToString(CultureInfo.InvariantCulture) + "k"]);
+                if (preset.IsGif) args.AddRange(["-loop", "0"]);
             }
-            if (preset.IsGif) args.AddRange(["-loop", "0"]);
+            else
+            {
+                bool hevc = requested.StartsWith("hevc_", StringComparison.Ordinal);
+                bool quality = preset.DefaultCrf.HasValue && !s.UseBitrate;
+                string crf = s.Crf.ToString(CultureInfo.InvariantCulture);
+                string kbps = s.VideoBitrateKbps.ToString(CultureInfo.InvariantCulture) + "k";
+                args.AddRange(["-c:v", requested]);
+                switch (family)
+                {
+                    case "nvenc":
+                        args.AddRange(["-preset", "p5", "-tune", "hq", "-rc", "vbr"]);
+                        if (quality) args.AddRange(["-cq", crf, "-b:v", "0"]);
+                        else if (s.VideoBitrateKbps > 0) args.AddRange(["-b:v", kbps, "-maxrate", kbps]);
+                        break;
+                    case "qsv":
+                        args.AddRange(["-preset", "medium"]);
+                        if (quality) args.AddRange(["-global_quality", crf]);
+                        else if (s.VideoBitrateKbps > 0) args.AddRange(["-b:v", kbps]);
+                        break;
+                    case "amf":
+                        args.AddRange(["-quality", "balanced", "-rc", quality ? "cqp" : "vbr_peak"]);
+                        if (quality) args.AddRange(["-qp_i", crf, "-qp_p", crf]);
+                        else if (s.VideoBitrateKbps > 0) args.AddRange(["-b:v", kbps]);
+                        break;
+                }
+                if (hevc && preset.Extension is "mp4" or "mov") args.AddRange(["-tag:v", "hvc1"]);
+                if (preset.Extension is "mp4" or "mov") args.AddRange(["-movflags", "+faststart"]);
+            }
         }
 
         if (hasAudio && preset.AudioCodec != null)
