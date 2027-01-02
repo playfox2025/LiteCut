@@ -9,8 +9,8 @@ public enum EngineSessionState { Idle = 0, Buffering = 1, Playing = 2, Paused = 
 
 /// <summary>
 /// 原生播放引擎会话（M2：无窗口、单帧展示状态；M3 起由 PlaybackEngine 接到 PreviewSurface）。
-/// 一条解码线程 + 一条调度线程：
-///  · 解码线程：每图层队列未满（容量 depth）就向解码器要下一帧，映射到 session 时间轴后入队；
+/// 每条视频图层各一条解码线程 + 一条调度线程：
+///  · 解码线程：每图层队列未满（容量 depth）就向自己的解码器要下一帧，映射到 session 时间轴后入队；
 ///  · 调度线程（≈4 ms）：按 QpcClock 位置跑 PlaybackScheduler，消费队列并换当前帧。
 /// 预卷：Play / Seek 后等每个图层队列 ≥ prebufferFrames（或 EOS）才启动/重启时钟。
 /// 音频时钟、上屏合成在 M3/M4 接入（M2 只有 QPC 时钟 + 帧队列/解码）。
@@ -30,6 +30,12 @@ public sealed class PlaybackSession : IDisposable
         public long FrameDurUs;
         /// <summary>M6：原生解码帧未含容器旋转时要补的顺时针角度（0/90/180/270）。</summary>
         public int RotationCwDegrees;
+        /// <summary>本轮 seek 生命周期内该图层的解码线程（每次 ApplySeek 重建；退出前先 join）。</summary>
+        public Thread? Worker;
+        public AutoResetEvent? Wake;
+        public volatile bool Stop;
+        /// <summary>非 null = 本层不单独解码，显示的是同源同时间映射的 leader 层当前帧（Shown 只借用不持有）。</summary>
+        public Layer? MirrorOf;
     }
 
     private readonly GpuDevice _gpu;
@@ -38,12 +44,15 @@ public sealed class PlaybackSession : IDisposable
     private readonly int _capacity;
     private readonly int _prebufferFrames;
     private readonly object _gate = new();
-    private readonly object _codecGate = new();
+    // 场景合成/预览上屏会读 layer.Shown 的 GPU 纹理，必须与 seek 释放旧帧互斥；同时把并发预览上屏串行化。
+    private readonly object _sceneEmitGate = new();
+    // 软件解码（MF 软解 / ffmpeg 管道）会 Map 同一个 D3D11 立即上下文，多个软解线程与上屏之间必须互斥。
+    // 硬件 MF 解码路径（ReadFrame 只列 Copy 样本、不碰立即上下文）不拿这把锁，可以真正并行。
+    private readonly object _gpuSoftwareGate = new();
     private readonly ISessionClock _clock;
     private readonly PlaybackScheduler _scheduler = new();
     private readonly List<Layer> _layers = new();
-    private readonly Thread _decodeThread, _tickThread;
-    private readonly AutoResetEvent _wakeDecode = new(false);
+    private readonly Thread _tickThread;
     // M6 性能：调度线程原先是 4 ms 一步的忙等循环（Sleep(0)+SpinWait），暂停时也吃满一个核。
     // 改为高精度可等待定时器（Win10 1803+）阻塞等到下一步；创建失败则回退旧的自旋等待。
     private IntPtr _tickTimer;
@@ -192,10 +201,8 @@ public sealed class PlaybackSession : IDisposable
         _capacity = queueDepth;
         _prebufferFrames = Math.Min(Math.Max(1, prebufferFrames), queueDepth);
         _endSessionUs = ComputeEndSessionUs(snapshot);
-        _decodeThread = new Thread(DecodeLoop) { IsBackground = true, Name = "LiteCut.Playback.Decode" };
         _tickThread = new Thread(TickLoop) { IsBackground = true, Name = "LiteCut.Playback.Tick" };
         try { _tickTimer = CreateWaitableTimerExW(IntPtr.Zero, null, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, SYNCHRONIZE | TIMER_MODIFY_STATE); } catch { _tickTimer = IntPtr.Zero; }
-        _decodeThread.Start();
         _tickThread.Start();
     }
 
@@ -240,7 +247,7 @@ public sealed class PlaybackSession : IDisposable
                 // 由 tick 线程恢复时钟
             }
         }
-        _wakeDecode.Set();
+        WakeAllDecoders();
     }
 
     public void Pause()
@@ -269,122 +276,170 @@ public sealed class PlaybackSession : IDisposable
                 _playStartTicks = _seekStartTicks;
             }
         }
-        _wakeDecode.Set();
+        // 不必在这里叫醒解码线程：tick 线程最多 4 ms 内会执行 ApplySeek，统一停旧线程并重建。
     }
 
-    // ---------------- decode thread ----------------
+    // ---------------- decode workers (one per video layer) ----------------
 
-    private void DecodeLoop()
+    /// <summary>叫醒所有图层的解码线程（释放了队列槽位、Play/恢复或重建之后调用）。</summary>
+    private void WakeAllDecoders()
     {
-        bool lastDidWork = false;
-        while (!_dispose)
+        List<AutoResetEvent> wakes;
+        lock (_gate)
         {
-            if (!lastDidWork)
+            if (_layers.Count == 0) return;
+            wakes = new List<AutoResetEvent>(_layers.Count);
+            foreach (var l in _layers)
+                if (l.Wake is not null) wakes.Add(l.Wake);
+        }
+        foreach (var w in wakes) { try { w.Set(); } catch { /* 图层刚被重建/释放 */ } }
+    }
+
+    /// <summary>
+    /// 单个视频图层的解码循环。每个解码器只被自己的 worker 在生命周期内调用 ReadFrame；
+    /// 下一次 seek 由 tick 线程先把该层 Stop 置位并释放 Frames/Shown，再 join 本线程，之后才 Seek/Dispose 解码器。
+    /// </summary>
+    private void DecodeLayer(Layer layer)
+    {
+        while (!_dispose && !layer.Stop)
+        {
+            IVideoDecoder? dec = null;
+            int count = 0;
+            lock (_gate)
             {
-                try { _wakeDecode.WaitOne(15); } catch { break; }
+                if (_dispose || layer.Stop) break;
+                bool pending = _seeking || _seekGen != _appliedSeekGen || (EngineSessionState)_stateInt == EngineSessionState.Idle;
+                if (!pending && !layer.Eos && layer.Decoder is not null && layer.Frames.Count < _capacity)
+                {
+                    dec = layer.Decoder;
+                    count = layer.Frames.Count;
+                }
             }
-            lastDidWork = false;
-            if (_dispose) break;
+            if (dec is null)
+            {
+                try { layer.Wake?.WaitOne(10); } catch { break; }
+                continue;
+            }
+
+            var sw = Stopwatch.GetTimestamp();
+            bool diagRead = DiagOn && Interlocked.Increment(ref _diagReads) <= 400;
+            if (diagRead) Diag("ps-read-begin", ("layer", layer.Key), ("n", _diagReads), ("count", count));
+            VideoFrame? f;
             try
             {
-                lock (_codecGate)
-                {
-                    if (_dispose) break;
-                    bool pendingSeek;
-                    lock (_gate) pendingSeek = _seekGen != _appliedSeekGen || _seeking || (EngineSessionState)_stateInt == EngineSessionState.Idle;
-                    if (pendingSeek) continue;
-                    for (int li = 0; li < _layers.Count; li++)
-                    {
-                        var layer = _layers[li];
-                        int count;
-                        lock (_gate) count = layer.Frames.Count;
-                        if (count >= _capacity || layer.Eos || layer.Decoder is null) continue;
-
-                        var sw = Stopwatch.GetTimestamp();
-                        bool diagRead = DiagOn && Interlocked.Increment(ref _diagReads) <= 400;
-                        if (diagRead) Diag("ps-read-begin", ("layer", layer.Key), ("n", _diagReads), ("count", count));
-                        VideoFrame? f;
-                        try { f = layer.Decoder.ReadFrame(); }
-                        catch (Exception ex)
-                        {
-                            if (diagRead) Diag("ps-read-throw", ("layer", layer.Key), ("err", ex.Message));
-                            lock (_gate) { layer.Error = ex.Message; layer.Eos = true; LastError = ex.Message; }
-                            continue;
-                        }
-                        double ms = (Stopwatch.GetTimestamp() - sw) * 1000.0 / Stopwatch.Frequency;
-                        if (diagRead) Diag("ps-read-end", ("layer", layer.Key), ("ms", ms.ToString("0.0")), ("f", f is not null), ("pts", f?.PtsUs ?? 0), ("arr", f?.ArraySize ?? 0), ("sub", f?.SubresourceIndex ?? 0));
-                        _decodeLatencyMs.Enqueue(ms);
-                        lastDidWork = true;
-                        if (f is null)
-                        {
-                            lock (_gate) layer.Eos = true;
-                            continue;
-                        }
-                        long timelineUs = MapFrameToTimeline(layer.Clip, f.PtsUs);
-                        long sessionUs = timelineUs - _snapshot.FromUs;
-                        if (timelineUs >= layer.Clip.EndUs || sessionUs >= _endSessionUs)
-                        {
-                            f.Dispose();
-                            lock (_gate) layer.Eos = true;
-                            continue;
-                        }
-                        if (timelineUs < layer.Clip.StartUs)
-                        {
-                            // 落在剪辑入点之前的帧（关键帧定位的余量）丢弃
-                            f.Dispose();
-                            continue;
-                        }
-                        // 两段式定位（M5/A5）：目标之前的帧由解码线程边解边处理，不阻塞 tick 线程。
-                        // 该层在缓冲阶段还没有画面时，第一帧（关键帧）先作为定位预览上屏；其余只丢并计数。
-                        long bufferTarget;
-                        lock (_gate) bufferTarget = _bufferTargetUs;
-                        long layerHalfUs = layer.FrameDurUs > 0 ? layer.FrameDurUs / 2 : 16_667;
-                        if (sessionUs < bufferTarget - layerHalfUs)
-                        {
-                            f.SessionPtsUs = sessionUs;
-                            f.DurationUs = layer.FrameDurUs;
-                            bool preview = false;
-                            double previewMs = 0;
-                            lock (_gate)
-                            {
-                                if (_seekDecodeStartTicks == 0) _seekDecodeStartTicks = Stopwatch.GetTimestamp();
-                                if (_seekDroppedFrames == 0) _seekFirstDropPtsUs = f.PtsUs;
-                                Interlocked.Increment(ref _seekDroppedFrames);
-                                _seekDropMs = (Stopwatch.GetTimestamp() - _seekDecodeStartTicks) * 1000.0 / Stopwatch.Frequency;
-                                if ((EngineSessionState)_stateInt == EngineSessionState.Buffering && !_seeking && layer.Shown is null)
-                                {
-                                    layer.Shown = f;
-                                    preview = true;
-                                    if (_seekPreviewPending)
-                                    {
-                                        _seekPreviewPending = false;
-                                        previewMs = (Stopwatch.GetTimestamp() - _seekStartTicks) * 1000.0 / Stopwatch.Frequency;
-                                    }
-                                }
-                            }
-                            if (preview)
-                            {
-                                if (previewMs > 0) { lock (_seekPreviewMs) _seekPreviewMs.Add(previewMs); }
-                                EmitScene(bufferTarget);
-                            }
-                            else f.Dispose();
-                            continue;
-                        }
-                        f.SessionPtsUs = sessionUs;
-                        f.DurationUs = layer.FrameDurUs;
-                        lock (_gate)
-                        {
-                            if ((EngineSessionState)_stateInt == EngineSessionState.Idle || _seeking) { f.Dispose(); continue; }
-                            layer.Frames.Add(f);
-                            Interlocked.Increment(ref _decoded);
-                        }
-                    }
-                }
+                if (dec.Backend == "mf-hw") f = dec.ReadFrame();
+                else { lock (_gpuSoftwareGate) f = dec.ReadFrame(); }
             }
             catch (Exception ex)
             {
-                LastError = ex.ToString();
-                try { Thread.Sleep(5); } catch { }
+                if (diagRead) Diag("ps-read-throw", ("layer", layer.Key), ("err", ex.Message));
+                lock (_gate)
+                {
+                    if (!layer.Stop && !_dispose)
+                    {
+                        layer.Error = ex.Message;
+                        layer.Eos = true;
+                        LastError = ex.Message;
+                    }
+                }
+                break;
+            }
+            double ms = (Stopwatch.GetTimestamp() - sw) * 1000.0 / Stopwatch.Frequency;
+            if (diagRead) Diag("ps-read-end", ("layer", layer.Key), ("ms", ms.ToString("0.0")), ("f", f is not null), ("pts", f?.PtsUs ?? 0), ("arr", f?.ArraySize ?? 0), ("sub", f?.SubresourceIndex ?? 0));
+            _decodeLatencyMs.Enqueue(ms);
+            if (f is null)
+            {
+                lock (_gate) { if (!layer.Stop && !_seeking) layer.Eos = true; }
+                continue;
+            }
+
+            bool abort;
+            lock (_gate) abort = _dispose || layer.Stop || _seeking || _seekGen != _appliedSeekGen;
+            if (abort)
+            {
+                f.Dispose();
+                if (_dispose || layer.Stop) break;
+                continue;
+            }
+
+            long timelineUs = MapFrameToTimeline(layer.Clip, f.PtsUs);
+            long sessionUs = timelineUs - _snapshot.FromUs;
+            if (timelineUs >= layer.Clip.EndUs || sessionUs >= _endSessionUs)
+            {
+                f.Dispose();
+                lock (_gate) { if (!layer.Stop && !_seeking) layer.Eos = true; }
+                continue;
+            }
+            if (timelineUs < layer.Clip.StartUs)
+            {
+                // 落在剪辑入点之前的帧（关键帧定位的余量）丢弃
+                f.Dispose();
+                continue;
+            }
+            // 两段式定位（M5/A5）：目标之前的帧由各层解码线程边解边处理，不阻塞 tick 线程。
+            // 该层在缓冲阶段还没有画面时，第一帧（关键帧）先作为定位预览上屏；其余只丢并计数。
+            long bufferTarget;
+            lock (_gate) bufferTarget = _bufferTargetUs;
+            long layerHalfUs = layer.FrameDurUs > 0 ? layer.FrameDurUs / 2 : 16_667;
+            if (sessionUs < bufferTarget - layerHalfUs)
+            {
+                f.SessionPtsUs = sessionUs;
+                f.DurationUs = layer.FrameDurUs;
+                bool preview = false;
+                double previewMs = 0;
+                bool aborted = false;
+                lock (_gate)
+                {
+                    if (_dispose || layer.Stop || _seeking || _seekGen != _appliedSeekGen) aborted = true;
+                    else
+                    {
+                        if (_seekDecodeStartTicks == 0) _seekDecodeStartTicks = Stopwatch.GetTimestamp();
+                        if (_seekDroppedFrames == 0) _seekFirstDropPtsUs = f.PtsUs;
+                        Interlocked.Increment(ref _seekDroppedFrames);
+                        _seekDropMs = (Stopwatch.GetTimestamp() - _seekDecodeStartTicks) * 1000.0 / Stopwatch.Frequency;
+                        if ((EngineSessionState)_stateInt == EngineSessionState.Buffering && !_seeking && layer.Shown is null)
+                        {
+                            layer.Shown = f;
+                            preview = true;
+                            if (_seekPreviewPending)
+                            {
+                                _seekPreviewPending = false;
+                                previewMs = (Stopwatch.GetTimestamp() - _seekStartTicks) * 1000.0 / Stopwatch.Frequency;
+                            }
+                        }
+                    }
+                }
+                if (aborted)
+                {
+                    f.Dispose();
+                    if (_dispose || layer.Stop) break;
+                    continue;
+                }
+                if (preview)
+                {
+                    if (previewMs > 0) { lock (_seekPreviewMs) _seekPreviewMs.Add(previewMs); }
+                    EmitScene(bufferTarget);
+                }
+                else f.Dispose();
+                continue;
+            }
+            f.SessionPtsUs = sessionUs;
+            f.DurationUs = layer.FrameDurUs;
+            bool enqueued = false;
+            lock (_gate)
+            {
+                if (!_dispose && !layer.Stop && !_seeking && _seekGen == _appliedSeekGen &&
+                    (EngineSessionState)_stateInt != EngineSessionState.Idle && layer.Frames.Count < _capacity)
+                {
+                    layer.Frames.Add(f);
+                    Interlocked.Increment(ref _decoded);
+                    enqueued = true;
+                }
+            }
+            if (!enqueued)
+            {
+                f.Dispose();
+                if (_dispose || layer.Stop) break;
             }
         }
     }
@@ -504,7 +559,7 @@ public sealed class PlaybackSession : IDisposable
         {
             if (_layers.Count == 0) return true;
             foreach (var l in _layers)
-                if (!l.Eos && l.Frames.Count < _prebufferFrames) return false;
+                if (l.MirrorOf is null && !l.Eos && l.Frames.Count < _prebufferFrames) return false;
             return true;
         }
     }
@@ -532,99 +587,200 @@ public sealed class PlaybackSession : IDisposable
     private void ApplySeek()
     {
         long target;
-        lock (_gate)
+        List<Layer> toJoin;
+        lock (_sceneEmitGate)
         {
-            _appliedSeekGen = _seekGen;
-            _seeking = true;
-            target = _seekTargetUs;
-            _stateInt = (int)EngineSessionState.Buffering;
-            _bufferTargetUs = target;
-            _playStartTicks = _seekStartTicks;
-            _seekDroppedFrames = 0;
-            _seekFirstDropPtsUs = -1;
-            _seekDecodeStartTicks = 0;
-            _seekDropMs = 0;
-            // 先放掉队列与当前帧持有的解码缓冲：解码线程可能正卡在 ReadSample 等空闲输出缓冲（持 _codecGate），
-            // 若不先释放，下面取 _codecGate 会与它互等 → seek 卡死。
-            foreach (var l in _layers)
+            lock (_gate)
             {
-                foreach (var f in l.Frames) f.Dispose();
-                l.Frames.Clear();
-                l.Shown?.Dispose();
-                l.Shown = null;
-                l.Eos = false;
+                _appliedSeekGen = _seekGen;
+                _seeking = true;
+                target = _seekTargetUs;
+                _stateInt = (int)EngineSessionState.Buffering;
+                _bufferTargetUs = target;
+                _playStartTicks = _seekStartTicks;
+                _seekDroppedFrames = 0;
+                _seekFirstDropPtsUs = -1;
+                _seekDecodeStartTicks = 0;
+                _seekDropMs = 0;
+                toJoin = new List<Layer>();
+                // 先放掉队列与当前帧持有的解码缓冲：各层 worker 可能正卡在 ReadSample 等空闲输出缓冲。
+                // 释放后才能 join 到正在 ReadFrame 的 worker；_sceneEmitGate 保证此刻没有预览上屏在引用 Shown。
+                foreach (var l in _layers)
+                {
+                    l.Stop = true;
+                    if (l.Worker is not null) toJoin.Add(l);
+                    foreach (var f in l.Frames) f.Dispose();
+                    l.Frames.Clear();
+                    if (l.MirrorOf is null) l.Shown?.Dispose();
+                    l.Shown = null;
+                    l.Eos = false;
+                }
             }
         }
         if (DiagOn) Diag("ps-seek", ("target", target));
         _clock.Pause();
-        lock (_codecGate)
+        // 所有旧 worker 已同时收到 Stop；先全部叫醒，再逐个 join（没有 worker 的图层无需 join）。
+        foreach (var l in toJoin) { try { l.Wake?.Set(); } catch { } }
+        foreach (var l in toJoin)
         {
-            try
-            {
-                RebuildLayersLocked(target);
-            }
-            catch (Exception ex)
-            {
-                LastError = ex.ToString();
-            }
+            var w = l.Worker;
+            l.Worker = null;
+            try { if (w is not null && w != Thread.CurrentThread) w.Join(); } catch { }
         }
+        if (_dispose) { lock (_gate) _seeking = false; return; }
+        try { RebuildLayersLocked(target); }
+        catch (Exception ex) { LastError = ex.ToString(); }
         _scheduler.Reset();
         _lastPresentedTicks = 0;
-        lock (_gate) _seeking = false;
-        try { _wakeDecode.Set(); } catch { }
+        var toStart = new List<Layer>();
+        lock (_gate)
+        {
+            if (!_dispose)
+            {
+                foreach (var l in _layers)
+                {
+                    if (l.Decoder is null) continue;
+                    l.Stop = false;
+                    l.Eos = false;
+                    l.Wake ??= new AutoResetEvent(false);
+                    l.Worker = new Thread(() => DecodeLayer(l)) { IsBackground = true, Name = "LiteCut.Playback.Decode." + l.Key };
+                    toStart.Add(l);
+                }
+            }
+            _seeking = false;
+        }
+        foreach (var l in toStart)
+        {
+            try { l.Worker?.Start(); }
+            catch (Exception ex) { LastError = ex.ToString(); }
+        }
     }
 
-    /// <summary>按 sessionUs 处可见的剪辑重建/保留各轨图层（调用方持 _codecGate；tick 线程调）。</summary>
+    private static bool IsUsableVideo(PlaybackClip? clip) =>
+        clip is not null && !clip.IsText && !clip.IsImage && clip.IsOnline && !string.IsNullOrEmpty(clip.AssetPath);
+
+    /// <summary>可共享一条解码流的条件：素材文件、源素材入点、序列上起止点、速度、帧率全部相同。</summary>
+    private static (string Path, long StartUs, long EndUs, long SourceInUs, double Speed, int FpsNum, int FpsDen)
+        DecodeGroupKey(PlaybackClip c) =>
+        (c.AssetPath ?? "", c.StartUs, c.EndUs, c.SourceInUs, c.Speed, c.FpsNum, c.FpsDen);
+
+    /// <summary>按 sessionUs 处可见的剪辑重建/保留各轨图层（tick 线程调；调用前旧 worker 已全部 join 退出）。</summary>
     private void RebuildLayersLocked(long targetSessionUs)
     {
         long timelineUs = _snapshot.FromUs + targetSessionUs;
 
-        // 先清空队列与当前帧
+        // 可见解码图层（按轨道叠放顺序）。同源同时间映射的多层（例如同一素材同时作多个 PiP/叠层）只需解码一路：
+        // NVDEC 聚合能力在 4K60 多层时会卡在 ~275fps，4 路需要 240fps、5 路需要 300fps；共享后 leader 解码一次，
+        // 兄弟层只镜像 leader 的 Shown（借用不持有），不另开解码器，也不占额外 NVDEC 会话。
+        var visible = new List<PlaybackClip>();
+        foreach (var track in _snapshot.VideoTracks)
+        {
+            var vc = PlaybackSnapshot.ClipAt(track, timelineUs);
+            if (IsUsableVideo(vc)) visible.Add(vc!);
+        }
+        var groupKeys = new HashSet<(string, long, long, long, double, int, int)>();
+        foreach (var vc in visible) groupKeys.Add(DecodeGroupKey(vc));
+
+        // 混合解码（仅 ≥5 路不同源）：NVDEC 聚合能力不足以撑 5 路 60fps；把像素最多的一组 leader 改走 MF 软解
+        // （4K60 H.264 单路单进程实测 71fps），硬解剩 ≤4 路。实测 4 路同源场景靠共享已够，不需要软解。
+        // 可用 LITECUT_HYBRID_DECODE=0 关闭；DecoderOverride 优先（压测用）。
+        PlaybackClip? softwareClip = null;
+        if (DecoderOverride is null && _gpu.HasHardwareDecoder &&
+            Environment.GetEnvironmentVariable("LITECUT_HYBRID_DECODE") != "0" && groupKeys.Count >= 5)
+        {
+            softwareClip = visible.OrderByDescending(c => (long)Math.Max(1, c.Width) * Math.Max(1, c.Height)).First();
+        }
+
+        // 先清空队列与当前帧。跟随层的 Shown 是向 leader 借的，不能 Dispose，否则和 leader 重复释放。
         lock (_gate)
         {
             foreach (var l in _layers)
             {
                 foreach (var f in l.Frames) f.Dispose();
                 l.Frames.Clear();
-                l.Shown?.Dispose();
+                if (l.MirrorOf is null) l.Shown?.Dispose();
                 l.Shown = null;
                 l.Eos = false;
+                l.MirrorOf = null;
             }
         }
 
+        // 第一遍：按轨道对齐图层对象（同一 ClipId 复用对象和已有解码器；不再可见的层移除）。
         foreach (var track in _snapshot.VideoTracks)
         {
             PlaybackClip? clip = PlaybackSnapshot.ClipAt(track, timelineUs);
             var existing = _layers.FirstOrDefault(l => l.Track.TrackId == track.TrackId);
-            bool usable = clip != null && !clip.IsText && !clip.IsImage && clip.IsOnline && !string.IsNullOrEmpty(clip.AssetPath);
-            if (!usable)
+            if (!IsUsableVideo(clip))
             {
                 if (existing != null)
                 {
                     existing.Decoder?.Dispose();
+                    existing.Decoder = null;
+                    try { existing.Wake?.Dispose(); } catch { }
+                    existing.Wake = null;
                     _layers.Remove(existing);
                 }
                 continue;
             }
             var c = clip!;
-            long sourceUs = PlaybackSnapshot.TimelineUsToSourceUs(c, timelineUs);
-            if (existing != null && existing.Clip.ClipId == c.ClipId && existing.Decoder != null)
+            if (existing != null && existing.Clip.ClipId == c.ClipId)
             {
-                // 同一剪辑：只用解码器定位
-                try { existing.Decoder.Seek(sourceUs); }
-                catch (Exception ex) { LastError = ex.ToString(); }
+                existing.Clip = c;
                 lock (_gate) existing.Eos = false;
                 continue;
             }
             if (existing != null)
             {
                 existing.Decoder?.Dispose();
+                existing.Decoder = null;
+                try { existing.Wake?.Dispose(); } catch { }
+                existing.Wake = null;
                 _layers.Remove(existing);
+            }
+            int fd = c.FpsDen > 0 ? c.FpsDen : 1;
+            int fn = c.FpsNum > 0 ? c.FpsNum : _snapshot.FpsNum;
+            var layer = new Layer
+            {
+                Key = track.TrackId,
+                Track = track,
+                Clip = c,
+                FrameDurUs = (long)Math.Round(fd * 1_000_000.0 / Math.Max(1, fn)),
+            };
+            lock (_gate) _layers.Add(layer);
+        }
+        // 恢复“上层在前”的顺序：_layers[0] 是最顶层轨道；后续 leader 选择也按此顺序。
+        lock (_gate) _layers.Sort((a, b) => b.Track.TrackIndex.CompareTo(a.Track.TrackIndex));
+
+        // 第二遍：按 DecodeGroupKey 分组，每组第一个轨道图层为 leader 并负责解码，其余只镜像。
+        var leaders = new Dictionary<(string, long, long, long, double, int, int), Layer>();
+        foreach (var layer in _layers.ToList())
+        {
+            var c = layer.Clip;
+            var key = DecodeGroupKey(c);
+            if (leaders.TryGetValue(key, out var leader))
+            {
+                layer.Decoder?.Dispose();
+                layer.Decoder = null;
+                layer.MirrorOf = leader;
+                layer.RotationCwDegrees = leader.RotationCwDegrees;
+                layer.Eos = false;
+                continue;
+            }
+            leaders[key] = layer;
+            layer.MirrorOf = null;
+            long sourceUs = PlaybackSnapshot.TimelineUsToSourceUs(c, timelineUs);
+            if (layer.Decoder != null)
+            {
+                // 同一剪辑：只用解码器定位
+                try { layer.Decoder.Seek(sourceUs); }
+                catch (Exception ex) { LastError = ex.ToString(); }
+                lock (_gate) layer.Eos = false;
+                continue;
             }
             IVideoDecoder? dec = null;
             try
             {
-                dec = CreateDecoder(c);
+                dec = CreateDecoder(c, softwareClip is not null && softwareClip.ClipId == c.ClipId);
                 dec.Seek(sourceUs);
             }
             catch (Exception ex)
@@ -633,20 +789,13 @@ public sealed class PlaybackSession : IDisposable
                 try { dec?.Dispose(); } catch { }
                 continue;
             }
-            int fn = dec.FpsNum > 0 ? dec.FpsNum : c.FpsNum;
+            int fn = dec!.FpsNum > 0 ? dec.FpsNum : c.FpsNum;
             int fd = dec.FpsNum > 0 ? dec.FpsDen : c.FpsDen;
             if (fn <= 0) { fn = _snapshot.FpsNum; fd = _snapshot.FpsDen; }
             if (fd <= 0) fd = 1;
-            var layer = new Layer
-            {
-                Key = track.TrackId,
-                Track = track,
-                Clip = c,
-                Decoder = dec,
-                FrameDurUs = (long)Math.Round(fd * 1_000_000.0 / fn),
-            };
+            layer.Decoder = dec;
+            layer.FrameDurUs = (long)Math.Round(fd * 1_000_000.0 / fn);
             layer.RotationCwDegrees = SourceRotationCw(c, dec);
-            lock (_gate) _layers.Add(layer);
             BackendSummary = dec.Backend;
             CodedWidth = dec.CodedWidth;
             CodedHeight = dec.CodedHeight;
@@ -654,7 +803,7 @@ public sealed class PlaybackSession : IDisposable
         }
     }
 
-    private IVideoDecoder CreateDecoder(PlaybackClip clip)
+    private IVideoDecoder CreateDecoder(PlaybackClip clip, bool preferSoftware = false)
     {
         switch (DecoderOverride)
         {
@@ -664,7 +813,7 @@ public sealed class PlaybackSession : IDisposable
                 if (string.IsNullOrEmpty(_ffmpegPath)) throw new InvalidOperationException("没有配置 ffmpeg 路径");
                 return new FfmpegPipeVideoDecoder(_gpu, clip.AssetPath!, _ffmpegPath);
         }
-        if (_gpu.HasHardwareDecoder)
+        if (_gpu.HasHardwareDecoder && !preferSoftware)
         {
             try { return new MfVideoDecoder(_gpu, clip.AssetPath!); }
             catch (Exception ex)
@@ -675,6 +824,20 @@ public sealed class PlaybackSession : IDisposable
                 {
                     LastError = "MF 软解打开失败，尝试 FFmpeg fallback: " + ex2.Message;
                     if (string.IsNullOrEmpty(_ffmpegPath)) throw;
+                }
+            }
+        }
+        if (preferSoftware)
+        {
+            try { return new MfVideoDecoder(_gpu, clip.AssetPath!, true); }
+            catch (Exception ex)
+            {
+                LastError = "混合解码：MF 软解打开失败，回退硬解: " + ex.Message;
+                // 退回通用选择（硬解优先；硬解也失败再走 fallback）。
+                if (_gpu.HasHardwareDecoder)
+                {
+                    try { return new MfVideoDecoder(_gpu, clip.AssetPath!); }
+                    catch { }
                 }
             }
         }
@@ -703,6 +866,13 @@ public sealed class PlaybackSession : IDisposable
 
     private void TickAt(long nowUs)
     {
+        // 与各层解码线程的“关键帧预览上屏”串行：否则预览事件可能正在读 layer.Shown，
+        // 而 tick 线程消费队列时替换/释放了旧 Shown。
+        lock (_sceneEmitGate) TickAtCore(nowUs);
+    }
+
+    private void TickAtCore(long nowUs)
+    {
         long halfFrameUs = (long)(_snapshot.SequenceFrameDurationUs / 2.0);
         if (halfFrameUs <= 0) halfFrameUs = 16_667;
         List<SchedulerLayerInput> inputs;
@@ -712,6 +882,7 @@ public sealed class PlaybackSession : IDisposable
             inputs = new List<SchedulerLayerInput>(_layers.Count);
             foreach (var l in _layers)
             {
+                if (l.MirrorOf is not null) continue;
                 var stamps = new FrameStamp[l.Frames.Count];
                 for (int i = 0; i < stamps.Length; i++)
                     stamps[i] = new FrameStamp(l.Frames[i].SessionPtsUs, l.Frames[i].DurationUs > 0 ? l.Frames[i].DurationUs : l.FrameDurUs);
@@ -729,6 +900,7 @@ public sealed class PlaybackSession : IDisposable
         double seekMs = -1;
         PlaybackClip? topClip = null;
         VideoFrame? topFrame = null;
+        bool consumedAny = false;
         lock (_gate)
         {
             foreach (var r in tick.Layers)
@@ -737,6 +909,7 @@ public sealed class PlaybackSession : IDisposable
                 if (layer is null) continue;
                 VideoFrame? candidate = null;
                 int consume = Math.Min(r.ConsumeCount, layer.Frames.Count);
+                if (consume > 0) consumedAny = true;
                 for (int i = 0; i < consume; i++)
                 {
                     var f = layer.Frames[0];
@@ -750,8 +923,18 @@ public sealed class PlaybackSession : IDisposable
                     {
                         layer.Shown?.Dispose();
                         layer.Shown = candidate;
+                        int mirrorCount = 0;
+                        foreach (var m in _layers)
+                        {
+                            if (!ReferenceEquals(m.MirrorOf, layer)) continue;
+                            // 跟随层只借用 leader 的帧：这里替换指针，不 Dispose（帧归 leader 所有）。
+                            m.Shown = candidate;
+                            mirrorCount++;
+                            if (ReferenceEquals(m, _layers[0])) { topClip = m.Clip; topFrame = candidate; }
+                        }
                         if (ReferenceEquals(layer, _layers[0])) { topClip = layer.Clip; topFrame = candidate; }
                         Interlocked.Increment(ref _presented);
+                        if (mirrorCount > 0) Interlocked.Add(ref _presented, mirrorCount);
                         long nowTicks = Stopwatch.GetTimestamp();
                         if (_lastPresentedTicks != 0)
                         {
@@ -789,20 +972,31 @@ public sealed class PlaybackSession : IDisposable
                 Interlocked.Add(ref _superseded, r.SupersededCount);
             }
         }
+        // 消费释放了队列槽位：立刻叫醒各层解码线程补帧。
+        if (consumedAny) WakeAllDecoders();
         // 迟到段数（与 PlaybackScheduler.LateTotal 定义一致：每个图层连续无候选的一段计 1）。
         // 正常播放时两帧之间“保持上一画面”的等待也属于一段，它不代表卡顿；真正的卡顿看帧间隔（bench 里测）。
         Interlocked.Add(ref _lateTotal, tick.Layers.Count(r => r.Late && r.LateStreak == 1));
         if (seekMs >= 0) SeekPresented?.Invoke(seekMs);
         if (topFrame != null && topClip != null)
         {
-            try { FramePresented?.Invoke(topClip, topFrame); }
-            catch (Exception ex) { LastError = "FramePresented: " + ex.Message; }
+            lock (_gpuSoftwareGate)
+            {
+                try { FramePresented?.Invoke(topClip, topFrame); }
+                catch (Exception ex) { LastError = "FramePresented: " + ex.Message; }
+            }
         }
         EmitScene(nowUs);
     }
 
     /// <summary>把当前可见图层（含图片/文字/所有视频层）做成 PlaybackScene；内容指纹没变就不触发。</summary>
     private void EmitScene(long nowUs)
+    {
+        // 多图层并发缓冲时各层 worker 都可能发出首帧定位预览，ScenePresented 的合成器/上屏不是线程安全的，必须串行。
+        lock (_sceneEmitGate) EmitSceneCore(nowUs);
+    }
+
+    private void EmitSceneCore(long nowUs)
     {
         if (ScenePresented is null) return;
         long timelineUs = _snapshot.FromUs + nowUs;
@@ -847,8 +1041,11 @@ public sealed class PlaybackSession : IDisposable
         }
         // 事件在锁外触发：Present 会切到 UI 线程（EnsureSizeOnUi），锁内触发可能死锁。
         if (DiagOn) Diag("ps-emit-begin", ("tl", timelineUs), ("layers", scene.Layers.Count));
-        try { ScenePresented?.Invoke(scene); }
-        catch (Exception ex) { LastError = "ScenePresented: " + ex.Message; }
+        lock (_gpuSoftwareGate)
+        {
+            try { ScenePresented?.Invoke(scene); }
+            catch (Exception ex) { LastError = "ScenePresented: " + ex.Message; }
+        }
         if (DiagOn) Diag("ps-emit-end", ("tl", timelineUs));
     }
 
@@ -858,41 +1055,56 @@ public sealed class PlaybackSession : IDisposable
     {
         if (_dispose) return;
         _dispose = true;
-        // 先放掉队列/当前帧持有的解码缓冲：解码线程可能正卡在 ReadSample 等输出缓冲，不放就 forever 阻塞。
+        // 先给所有图层置 Stop，并放掉队列/当前帧持有的解码缓冲：worker 可能正卡在 ReadSample 等输出缓冲。
+        // 不停掉 worker 就 Dispose 解码器会让 ReadSample 访问已释放的 COM 对象，所以下面必须 join。
+        var toSignal = new List<Layer>();
         try
         {
             lock (_gate)
             {
+                _wantPlaying = false;
                 foreach (var l in _layers)
                 {
+                    l.Stop = true;
+                    if (l.Worker is not null) toSignal.Add(l);
                     foreach (var f in l.Frames) f.Dispose();
                     l.Frames.Clear();
-                    l.Shown?.Dispose();
+                    if (l.MirrorOf is null) l.Shown?.Dispose();
                     l.Shown = null;
                 }
             }
         }
         catch { }
-        try { _wakeDecode.Set(); } catch { }
+        foreach (var l in toSignal) { try { l.Wake?.Set(); } catch { } }
         try { if (Thread.CurrentThread != _tickThread) _tickThread.Join(1500); } catch { }
-        try { if (Thread.CurrentThread != _decodeThread) _decodeThread.Join(2000); } catch { }
-        try { if (_tickTimer != IntPtr.Zero) { CloseHandle(_tickTimer); _tickTimer = IntPtr.Zero; } } catch { }
-        lock (_codecGate)
+        // tick 线程停下后不会再创建新 worker：重新取一次清单，逐个 join（join 前再 Set 一次防止漏叫醒）。
+        List<Layer> all;
+        lock (_gate) all = _layers.ToList();
+        foreach (var l in all) { try { l.Wake?.Set(); } catch { } }
+        foreach (var l in all)
         {
-            lock (_gate)
+            var w = l.Worker;
+            if (w is not null && w != Thread.CurrentThread)
             {
-                foreach (var l in _layers)
-                {
-                    foreach (var f in l.Frames) f.Dispose();
-                    l.Frames.Clear();
-                    l.Shown?.Dispose();
-                    l.Shown = null;
-                    l.Decoder?.Dispose();
-                    l.Decoder = null;
-                }
-                _layers.Clear();
+                try { w.Join(); } catch { }
             }
+            l.Worker = null;
         }
-        _wakeDecode.Dispose();
+        try { if (_tickTimer != IntPtr.Zero) { CloseHandle(_tickTimer); _tickTimer = IntPtr.Zero; } } catch { }
+        lock (_gate)
+        {
+            foreach (var l in _layers)
+            {
+                foreach (var f in l.Frames) f.Dispose();
+                l.Frames.Clear();
+                if (l.MirrorOf is null) l.Shown?.Dispose();
+                l.Shown = null;
+                l.Decoder?.Dispose();
+                l.Decoder = null;
+                try { l.Wake?.Dispose(); } catch { }
+                l.Wake = null;
+            }
+            _layers.Clear();
+        }
     }
 }

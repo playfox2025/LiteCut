@@ -566,3 +566,21 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
   - 本应用强制 `LITECUT_STARTUP_SHELL=1`（保留全部启动准备工作 + 一个空 WPF `Window` 代替 MainWindow）：**1032 / 950 / 883 ms**（phases 例：theme=168 → show=930）——与空 WPF 模板同量级。
   - 只给应用本体开 ReadyToRun（`.tmp\publish-r2r`）：**1765 / 1454 / 1462 ms** vs 发布基线 1875 / 1368 / 1412 ms，无显著变化；框架程序集大小与 runtime pack 相同（已自带 R2R 镜像）。
   - **结论**：WPF 本身的空窗启动就 ≈0.85–1.0 s（冷启动更慢）→ 完整版「冷/热都可交互 ≤1 s」在 WPF 上几乎不可能；精简版「冷/热 ≤200 ms」在 WPF 下完全不可能，.NET WinForms 也仅为热启动 210–232 ms、冷 573 ms，**达不到 200 ms（冷）**。要继续满足 200 ms/1 s，只有改技术栈（如精简版做原生 Win32/其它无框架壳；完整版也需放弃 WPF 或放宽指标）或放宽指标。待用户决策：放宽阈值 / 换原生技术栈（需 C++ 工具链，本机未见 MSVC/vswhere）/ 重新定义指标。
+
+## §33 2027-01-02 4K 级多层播放：每层并行解码 + 同源帧镜像（修 5 层卡死）
+
+- 背景：用户明确的 4K 级场景 = 3440×1440@60 主屏 5 分钟 + 1080p@60 手部 PiP 5 分钟，至少扛住 4K60；另做 5 层极端压测。夹具、测量脚本、逐次结果与日志在 `.out\evidence\playback-engine\nle-perf-2027-01-02\`（原稿 `.tmp\nle-perf\`，不入库）。
+- 夹具（ffmpeg NVENC 从 `X:\WXYmusic\PIKASONIC_ナナツカゼ\Nanatsukaze - 七ツ風.mp4` 循环生成；真实 4K60 源；用户成片 HEVC 2580×1080@60 4:15 `E:\False folder\游戏截图\Replay 2026-12-19 14-55-17.mp4`）：
+  - `target_2layer`：3440×1440@60 5:00，V1 main 3440×1440@60 全屏 + V2 hand 1080p60 PiP（x3150 y1260，scale 0.24，muted），A1 main 音频。
+  - `stress_4layer`（240s）：main + hand + nana×2（同源同时间映射，两个 0.28 缩放 PiP）+ main 音频。
+  - `stress_5layer`（240s）：main + hand + nana×3（v5/v4/v3，同源同映射，最顶层 v5 0.24/opacity .85、v4/v3 0.28）+ main 音频。
+  - `replay_2580x1080`（255.06s，V1 full）、`nana_4k60_single`（3840×2160@60，30s，V1 full）。
+- 第一轮（单解码线程）基线：4 层约 superseded 14、stalls 12（12s）；5 层 presented 约 50–90 帧/12s，dropped 约 2500–2750，基本 0.8s 后不再出新场景。`LITECUT_PB_DIAG` 读统计：同步 `ReadFrame` 逐层串行（4K60 nana ~6.8ms/帧 + main ~3.8ms + hand），5 层每轮解码 >16.7ms；单解码线程不是被 15ms 睡眠卡住，而是被阻塞式读取卡住。
+- 解码能力实测（PlaybackBench）：单路 4K60 nana ≈147fps、main ≈261fps；5 进程并发 nana×3 约 44–47fps + main 50fps + hand 88fps ⇒ 聚合约 280fps，低于 5 路所需 300fps；4 进程并发 nana×2 55.9 + main 59 + hand 102.7 ≈ 273fps，高于 4 层所需 240fps。故 4 层可行、5 层不同源超硬件聚合上限。
+- 改法 A：`PlaybackSession` 每视频图层一条解码线程（`Layer.Worker/Wake/Stop`，`DecodeLayer`；删 `DecodeLoop`）。`_sceneEmitGate` 串行 TickAt/EmitScene（暂停/缓冲期间各 worker 的预览上屏）、`_gpuSoftwareGate` 串行预览上屏与软解上传（硬解 `mf-hw` 读取不占此锁）。seek 时先同时 Stop + 唤醒并 join 全部旧 worker，再重建；有消费即 `WakeAllDecoders`。`Dispose` 也先 Stop 再 join 后释放。
+- 改法 B（关键）：**同源帧镜像**。`DecodeGroupKey = (AssetPath, StartUs, EndUs, SourceInUs, Speed, FpsNum, FpsDen)` 完全相同的可见图层只由轨道序最前的 leader 解码；follower 置 `Decoder=null、MirrorOf=leader`，`TickAtCore` 中 leader 换帧时把同一个 `candidate` 指针赋给 follower 的 `Shown`（借用不持有、不 Dispose），`_presented` 按层累计，`_layers` 按 TrackIndex 降序保持上层在前。Rebuild/ApplySeek/Dispose 只在 owner（`MirrorOf is null`）时 Dispose `Shown`，follower 的旋转元数据取 leader。5 层实际只解码 3 路（nana / main / hand）。混合解码保留为 ≥5 个**不同组**时的后备（按组数而非可见层数触发；本次 3 组，不触发）。
+- 验证（Release 构建 0 警告 0 错误；测试 127/127；A1 有真实音频，`audio=mix peak≈1.0 underrunFrames=0 audioError=""`）：
+  - 12s（预热 5s；`pb-mirror-*`）：target2 firstFrame 203.8ms，sceneBlits 731，presented 1462，dropped 0，superseded 0，stalls 2，maxGap 39.3ms，cpuAvg 117.9%，gpuAvg 18.8%，ws 409.4MB；stress4 firstFrame 282.4，sceneBlits 760，presented 2880，dropped/superseded 0/0，stalls 2，maxGap 35.9ms，cpu 92.5%，gpu 21.5%，ws 544.4MB；stress5 firstFrame 287.1，sceneBlits 740，presented 3595，dropped/superseded 0/0，stalls 2，maxGap 40.4ms，cpu 108%，gpu 22.9%，ws 544MB；replay firstFrame 189.6，sceneBlits 730，presented 730，dropped/superseded 0/0，stalls 1，maxGap 32.6ms。
+  - 60s（`pb-mirror-*-60s`）：stress5 firstFrame 314.8，sceneBlits 3886（≈60/s），presented 18060，decoded 10854，dropped/superseded 0/0，stalls 1，maxGap 33.1ms，underrun 0，cpuAvg 89.6%，gpuAvg 25.5%，ws 520.2MB；`playback-stats` 10–50s `lagUs` −6.5～−8.2ms（无累积漂移）。target2：sceneBlits 3601，presented 7202，dropped/superseded 0/0，stalls 1，maxGap 31.2ms，lagUs −4.2～−6.2ms。replay：sceneBlits 3604，presented 3604，dropped/superseded 0/0，stalls 2，maxGap 38.6ms，lagUs −4.9～−8.2ms。
+  - 结论：5 层（实际 3 路不同源解码）在 3060 Ti 上稳定 60fps 上屏、零丢帧、零欠载；启动阶段偶发 1 次 33ms 级间隔在 60s 长跑中不增长。目标场景（main 3440×1440 + hand PiP）首帧 133–204ms、60fps 稳定。
+- 限制：帧镜像仅适用于素材文件/入点/起止/速度/帧率完全相同的映射；若真实工程把同一 4K 素材以不同入点或速度用作多个 PiP，则仍按多路不同源，受 NVDEC 聚合解码能力上限约束。5 路不同源 4K60 超出上限，目前只有混合解码后备（实测约 30fps/层，不到 60），还未做其他降级策略。未改导出路径；未重新打包发布。
