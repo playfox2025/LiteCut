@@ -135,6 +135,7 @@ pwsh -NoProfile -File scripts\make-installer.ps1 -Version Alpha_v0.9.2   # 只�
 - 以前的 A5「跳转 ≤200 ms 首画面」**不是**用户要求（已降级为诊断）。
 
 **实测数据（别重复测）**
+- ⚠ **口径警告（2027-01-02 11:28 补）**：发布记录里的「冷启动 1829 / 1445 / 1514 ms」（`scripts\make-package.ps1` 58–78 行）停表于 `MainWindowHandle != 0 && MainWindowTitle != ''`（20 ms 轮询）＝**主窗出现**；下文「进程启动→主窗可见 1.37–1.88 s」是 `IsWindowVisible` 口径。两者都**不是用户后来定的「可交互（能立即点击）」终点**，不能直接拿来对照 Full ≤1 s。「可交互」时间**至今没有实测过**——要量得先定终点（首帧呈现完成／主窗按钮可被输入响应）再用 UI 自动化或 WPF 渲染事件计时。
 - 本应用发布态（`.tmp\publish\LiteCut.exe`，Alpha_v0.9.4 状态）：进程启动→主窗可见 **1.37–1.88 s**（Show 返回 1.35–1.72 s）；dev 构建 1.45–1.69 s。
 - 启动分解（dev，`startup-phases` + 临时插桩已还原）：paths+log 40 → prefs 108 → i18n 134 → skins 155 → theme 161 → window-ctor 762 → show 1509 ms。**InitializeComponent ≈500–550 ms**（ctor 的 ~90%）；Show 总 ~750–930 ms（Loaded 前后各 ~400 ms）。
 - 框架下界（`.tmp\startup-lab\`，`dotnet new` 模板 + self-contained + R2R）：空 WPF 窗 **853–1011 ms**；空 WinForms 窗 **210–232 ms（后两次）/ 573 ms（首次）**；本 app 强制空壳（`LITECUT_STARTUP_SHELL=1` 实验，代码已还原）**883–1032 ms**；只给 app 单体开 R2R 无显著变化（`.tmp\publish-r2r`）。
