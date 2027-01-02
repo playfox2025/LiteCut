@@ -1,8 +1,8 @@
 # 生成 LiteCut 的 exe 安装程序（NSIS，随包 .tmp\tools\nsis）
-# 用法：pwsh -NoProfile -File scripts\make-installer.ps1 [-Version Alpha_v0.9.5] [-Nsis <makensis.exe 路径>]
+# 用法：pwsh -NoProfile -File scripts\make-installer.ps1 [-Version Alpha_v0.9.6] [-Nsis <makensis.exe 路径>]
 
 param(
-    [string]$Version = 'Alpha_v0.9.5',
+    [string]$Version = 'Alpha_v0.9.6',
     [string]$Runtime = 'win-x64',
     [string]$Nsis = ''
 )

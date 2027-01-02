@@ -607,3 +607,24 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
   - 音画同步：导出音轨（AAC→PCM 48k mono）与 main 源音轨同法解码后做互相关，最佳偏移 **+239 采样 ≈ 4.98ms**（导出音频相对源约滞后 5ms，远小于 1 帧 16.67ms），波形归一相关 **0.9974**；RMS 导出 0.1474 / 源 0.1414（alimiter/apad 正常差），8.00s 共 384000 采样、无静音/无截断。
 - 限制：只验证 8s 截短工程（整段 5min 按同吞吐预计约 17–18min，未跑完）；默认档是 libx264 medium 软编，不是硬件编码；本次未改导出代码、未改播放代码、未重新打包发布。
 - 证据：`.out\evidence\playback-engine\nle-perf-2027-01-02\export\`（`result.json`、`applog.txt`、`verify_export.json`、`verify_export.py`、`measure_export.ps1`、`export_target2_8s.lcproj`、`target2_8s_frame_1s.png`、`target2_8s.mp4`）。
+
+## §36 2027-01-02 顺序播放跨段、偏好迁移、帧率显示与导出进度条修复
+
+- 顺序播放跨剪辑黑屏（用户实测：4K 主片段播完接下一段时画面卡黑、时间线却继续走）：
+  - 根因：`PlaybackSession` 只在 seek 时 `RebuildLayersLocked`，顺序播放越过剪辑 `EndUs` 后图层仍对应旧剪辑，`EmitScene` 找不到新剪辑的帧。
+  - 修法：新增 `LayersCoverTimeline(timelineUs)` 对比各视频轨在当前位置的剪辑与 `_layers`；不一致时由 tick 线程 `RebindAtBoundary` → `StartLayerRebind(target, pendingSeek:false)`（从 `ApplySeek` 抽出复用）：先暂停时钟、同时唤醒并 join 旧 worker、释放队列/Shown、按当前位置重建并启动新 worker，预缓冲完成后由 `Step` 的 Buffering 分支从目标位置重启时钟。`_sceneEmitGate` 只护状态/清帧，join 在锁外，避免旧 worker 卡在 `EmitScene`。
+  - 夹具 `.tmp\nle-perf\fixtures\boundary_2clip_4k.lcproj`（`.tmp\nle-perf\make_boundary.py` 生成）：3440×1440@60；V1 0–7s 为 1080p hand，7–14s 为 4K main；A1 两段真实音轨；V2 空。
+  - 实测 `pb-boundary-2`（10s，3s 预热，片长 14s）：`ok=true`；`ps-boundary {"tl":7003311,"target":7003311}`；`ps-play bufferReadyMs=35.77`；`pc-state Playing→Starting→Playing`；边界前最后 emit 6,975,288@16:16:16.574 → 边界后首个 7,004,440@.631（约 57ms 重缓冲），随后到 10,010,369…10,076,307 连续；`firstFrameMs=109.7 bufferMs=26.3 decoded=612 presented=606 dropped=0 superseded=0 stalls=3 maxGapMs=41.6 underrun=0 peak=0.9245 audio=mix`；`atUs=10,074,095`，`audioPosUs=10,079,439`；wsMax 397.2MB；CPU 平均 63.2%；GPU 平均 17.5%。`pb-boundary-1` 用 20s 测 14s 片：播到片尾 840 帧正常收尾（收尾后 underrun 3936 是音频追着已结束的时钟，不是播放中欠载）。
+  - 限制：跨段有约 36–57ms 的主动重缓冲停顿（计入 `stalls`，不丢帧、不黑屏、不累积漂移）；只测了单视频轨跨段（1080p→4K），多视频轨同时换组的顺序播放未专门测。
+- 预览来源被旧偏好自动切代理（用户设置里明明是原画，日志却出现 720p `proxy-enqueue`）：
+  - 根因：`Preferences` v1 的旧字段 `PreviewQuality`（高/中/低，只是旧预览抽帧画质）在迁移时被映射成 1080p/720p/540p 代理预设；升级后 `Version=1` 的 `previewSource:"720p"` 每次加载都保留。
+  - 修法：`Preferences.Load` 对 `Version < 2` 的落盘文件把 `PreviewSource` 重置为 `original` 一次，`Normalize` 把 `Version` 升到 2；旧 `PreviewQuality` 的 high/medium/low 一律迁回原画；v2 用户手选代理后保存保持。代理只会在用户手动选预设后入队，播放时仍按原行为让路/挂起。
+- 导出帧率显示 `60000/1000` → `60`：`ExportSettings.FpsText` 用 GCD 约分，整数帧率不带 `/1000`，30000/1001 这类真分数保持；输入框回填与导出参数不变。
+- 导出进度条（用户实测：长时间停在 100%、“已完成”与实际不符、收尾文案与数字来回闪）：
+  - 根因：ffmpeg `-progress` 同时输出 `out_time_us=` 与遗留命名的 `out_time_ms=`，**两者单位都是微秒**；`ExportService.ParseProgress` 把 `out_time_ms` 再 ×1000，out_time 放大 1000 倍（8s 片编码约 8ms、467s 片约 0.47s 后 fraction 就 ≥1）。旧窗口在 100% 停住；新加 Finalizing 后同一进度块先报真实小数再被 out_time_ms 误报“收尾”，于是数字↔收尾文案来回闪。
+  - 修法：`ParseProgress` 对 `out_time_ms` 不再 ×1000（单测固定）；`ExportProgress` 增 `Finalizing`；ffmpeg 仍运行时进度封顶 99%，最后一帧编码完（out_time 到片尾）只显示“正在完成收尾…”，进程成功退出才由窗口置 100% + “已导出：路径”；失败时进度条归零、进度区显示“导出失败 — 详情见下方”，下方 `ErrorText` 保留日志路径；取消也归零。ffmpeg stdout/stderr 以 UTF-8 读取，日志里的中文路径/中文输出不再乱码。ETA：前 2% 显示“正在估算剩余时间…”，之后对总耗时估计做指数平滑（每 ≥400ms 更新，0.75 旧 + 0.25 新），避免早期几帧从几分钟跳到几十秒。三语新增 `export.estimating`、`export.finalizing`、`export.failedState`。
+  - 实测正常导出 `export-v3-progress-8s-b`（8s 截短目标双层工程，界面真实点击）：`ok=true`，点击到完成 28.0s；46 个进度采样中 44 个数字进度从 2% 单调升到 99%（无回退、无收尾/数字交替；2%→5%→7%→10%…→83%→99%→已导出），`finalizeSeenMs=null`（本片最后一块 out_time 未到 1.0，99%→已导出只隔 125ms）；输出 11,824,754B，仍为 8.00s / H.264 High 3440×1440@60 + AAC 48kHz stereo，480 帧；`errorText` 空。
+  - 实测失败态 `export-v3-fail-locked`（测试脚本独占锁住输出文件）：约 0.2s 后进度区显示“导出失败 — 详情见下方”，进度条归零；`ErrorText` 指向日志；日志 stderr 含 `Error opening output ... Permission denied`，中文路径正常；该 run 的 `ok=false` 是预期（脚本按成功态判定）。
+  - 限制：只复测 8s 截短；5min 长导出未在本轮重跑；ETA 为平滑后的估算，片尾仍可能高估 1–2s；99% 到 100% 的收尾时长取决于 faststart 重写索引耗时。
+- 构建 Release 0 警告 0 错误；全量测试 **130/130**（4.6s，新增进度解析单测；偏好迁移与帧率显示单测已并入）。测试包 `Alpha_v0.9.6` 见 CHANGELOG / HANDOFF。
+- 证据：`.out\evidence\playback-engine\nle-perf-2027-01-02\fixes-2027-01-02\`（`pb-boundary-2`、`export-v3-progress-8s-b`、`export-v3-fail-locked` 的 `result.json`、`applog.txt`；失败导出日志；`make_boundary.py`、`boundary_2clip_4k.lcproj`、`measure_export.ps1`、`measure_playback.ps1`；`v3_progress_8s.mp4`）。

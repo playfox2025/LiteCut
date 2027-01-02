@@ -1,7 +1,30 @@
 # 更新日志（CHANGELOG）
 
-LiteCut 发布记录。版本号规则：**正式版 v1.0.0 留到 Android 手机版发布之后**；当前稳定版为 **v0.9.1**（最新小修复 `v0.9.1-12201505`），最新测试版为 **Alpha_v0.9.5**（2027-01-02，分支 `exp/gpu-proxy-encode` 4K 播放/导入性能修复）；小修复不升版本号，沿用原版本号加 `-MMDDHHMM`（月日时分）尾缀，如 **v0.9.1-12201505**；只有功能/较大改动才升 x.y.z。要加试验性功能或改底层结构先测时，用 `Alpha_` + 对应的正式版版本号（如现时点大改叫 `Alpha_v0.9.1`）。
+LiteCut 发布记录。版本号规则：**正式版 v1.0.0 留到 Android 手机版发布之后**；当前稳定版为 **v0.9.1**（最新小修复 `v0.9.1-12201505`），最新测试版为 **Alpha_v0.9.6**（2027-01-02，分支 `exp/gpu-proxy-encode`，修 v0.9.5 验收反馈：顺序播放跨段黑屏、偏好迁移、帧率显示、导出进度条）；小修复不升版本号，沿用原版本号加 `-MMDDHHMM`（月日时分）尾缀，如 **v0.9.1-12201505**；只有功能/较大改动才升 x.y.z。要加试验性功能或改底层结构先测时，用 `Alpha_` + 对应的正式版版本号（如现时点大改叫 `Alpha_v0.9.1`）。
 产物与校验和见 `dist\SHA256SUMS.txt`；每版的证据、根因与验证步骤见 `docs\REPORT.md`、`docs\VERIFY.md`、`issues.md`。
+
+## Alpha_v0.9.6 — 2027-01-02（测试版，待用户验收）
+
+> 分支 `exp/gpu-proxy-encode`：修用户对 `Alpha_v0.9.5` 的验收反馈，并包含导出验证后的一轮修复；未合入 main。产物见下方“打包”。
+
+### Fixed
+- **顺序播放跨剪辑黑屏**：`PlaybackSession` 原只在 seek 时重建解码层，顺序播过剪辑 `EndUs` 后仍用旧剪辑的图层。新增 `LayersCoverTimeline` 边界检测与 `RebindAtBoundary`（复用 `ApplySeek` 的 `StartLayerRebind`）：时钟暂停→旧 worker 退出→按当前位置重建并预缓冲→自动从目标位置续播。实测 `pb-boundary-2`（0–7s 1080p hand → 7–14s 4K main，带真实音轨，播 10s）：边界 `tl=7,003,311us`，重缓冲约 36ms，前后 emit 57ms 间隔后连续；`presented=606 decoded=612 dropped=0 superseded=0 underrun=0 audio=mix`，`firstFrameMs=109.7`，`audioPos 10,079,439 vs atUs 10,074,095`。跨段有 36–57ms 主动重缓冲（计入 `stalls=3`）；只测了单视频轨跨段，多视频轨同时换组未专门测。
+- **旧偏好自动切代理**：`Preferences` v1 把旧 `PreviewQuality`（抽帧画质）误迁成 1080p/720p/540p 代理档位。升 v2：加载 `Version<2` 的落盘文件一次性把 `previewSource` 重置为 `original`；旧 high/medium/low 一律迁回原画；此后 v2 手选 720p 保存保持并正常起代理；旧 `proxyPresetId` 等不再误触发。
+- **帧率显示**：`ExportSettings.FpsText` 用 GCD 约分，`60000/1000` 显示 `60`，`30000/1001` 这类真分数保持原样，导出参数不变。
+- **导出进度条 / 100% 卡住 / 文案闪烁**：根因是 ffmpeg `-progress` 的 `out_time_ms` 实际单位也是微秒，旧 `ParseProgress` 再 ×1000，导致通常约 0.5s 后进度就判为 100%。现 `out_time_us`/`out_time_ms` 均按微秒；ffmpeg 运行期间进度封顶 99%，out_time 到片尾只显示“正在完成收尾：正在写入快速启动索引……”，成功退出才 100% + “已导出”；失败进度归零 + “导出失败 — 详情见下方”，下方保留日志路径，取消归零；ETA 前 2% 显示“正在估算剩余时间…”，之后对总耗时估计做指数平滑（每 ≥400ms，0.75 旧 + 0.25 新），不再从几分钟跳到几十秒。三语新增 `export.estimating`、`export.finalizing`、`export.failedState`。
+- **导出日志乱码**：`ExportService` 以 UTF-8 读取 ffmpeg stdout/stderr；中文路径与 mp4 错误在日志中正常显示。
+
+### Verified
+- `export-v3-progress-8s-b`（8s 目标双层工程，真实导出界面）：ok，点击到完成 28.0s；44 个数字进度采样从 2% 单调升到 99%，无回退、无数字↔收尾交替；最后 99%（27,709ms）→ 已导出（27,834ms）；输出 11,824,754B，仍为 8.00s / H.264 High 3440×1440@60 + AAC 48kHz stereo / 480 帧。
+- `export-v3-fail-locked`（测试脚本独占锁输出文件）：约 0.2s 报“导出失败 — 详情见下方”，进度归零，`ErrorText` 指向日志；日志含 `Error opening output ... Permission denied`，中文路径不乱码（脚本 `ok=false` 为预期）。
+- Release 构建 0 警告 0 错误；全量测试 **130/130**（4.6s；新增 `out_time_ms` 进度解析单测、v1→v2 偏好迁移/保持单测、帧率约分单测）。
+- 打包：绿色包 `dist\LiteCut-Alpha_v0.9.6-win-x64-green.zip` **99,511,650 B**（SHA256 `47c8a0cf5d069318bf0fb1308ed7f715578d50c88b19126545759ab40ed7a31c`）；安装包 `dist\LiteCut-Alpha_v0.9.6-win-x64-setup.exe` **69,767,316 B**（SHA256 `e46048c71b99128c8c4e940f84c4764b6e3954a1c9b871418cd11b99773f0fee`）。绿色包 270 个条目、解压 227.5 MB，含 `LiteCut.exe` 与 `tools\ffmpeg\ffmpeg.exe`，不含 `Config`。为不弹窗打扰未跑 `make-package.ps1` 的冷启动/空闲内存测量；已发布 Release 构建并实际执行了 ZIP 与 NSIS 安装包生成脚本。
+
+### Known issues / 边界
+- 顺序播放跨段会有约 36–57ms 的主动重缓冲停顿（不丢帧、不黑屏）；多视频轨同时换组、跨段时轨道数量变化未专门覆盖。
+- 5 路不同源 4K60 同时播放仍超出本机解码聚合上限（沿用 v0.9.5 限制；同源同映射镜像有效）。
+- 导出只复测 8s 截短；5min 长片导出未在本轮重跑；ETA 为估算，片尾可能高估 1–2s。
+- 精确 seek 落定仍慢；冷启动/空闲内存未在本版重新测量；`main` 未合并，测试包仍在 `exp/gpu-proxy-encode`。
 
 ## Alpha_v0.9.5 — 2027-01-02（测试版，待用户验收）
 
