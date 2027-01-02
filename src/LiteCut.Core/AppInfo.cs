@@ -1,9 +1,9 @@
-﻿namespace LiteCut.Core;
+namespace LiteCut.Core;
 
 public static class AppInfo
 {
     public const string Name = "LiteCut";
-    public const string Version = "Alpha_v0.9.4";
+    public const string Version = "Alpha_v0.9.5";
     public const string ProjectSchema = "litecut.project";
     public const string PreferencesSchema = "litecut.preferences";
     public const string LanguageSchema = "litecut.lang";
