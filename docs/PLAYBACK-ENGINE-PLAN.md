@@ -628,3 +628,21 @@ drain queue: 队首帧 ptsSessionUs + dur ≤ now  → 过期；若 now − pts 
   - 限制：只复测 8s 截短；5min 长导出未在本轮重跑；ETA 为平滑后的估算，片尾仍可能高估 1–2s；99% 到 100% 的收尾时长取决于 faststart 重写索引耗时。
 - 构建 Release 0 警告 0 错误；全量测试 **130/130**（4.6s，新增进度解析单测；偏好迁移与帧率显示单测已并入）。测试包 `Alpha_v0.9.6` 见 CHANGELOG / HANDOFF。
 - 证据：`.out\evidence\playback-engine\nle-perf-2027-01-02\fixes-2027-01-02\`（`pb-boundary-2`、`export-v3-progress-8s-b`、`export-v3-fail-locked` 的 `result.json`、`applog.txt`；失败导出日志；`make_boundary.py`、`boundary_2clip_4k.lcproj`、`measure_export.ps1`、`measure_playback.ps1`；`v3_progress_8s.mp4`）。
+
+## §37 2027-01-02 暂停态跳时间轴后音画不同步（小修 `Alpha_v0.9.6-01021644`）
+
+- 用户反馈：v0.9.6 测试中「跳时间轴直接音画不同步」。
+- 根因：暂停/预热态拖时间轴走 `MainWindow.RequestScrubPreview` → `RequestPreview(us, allowPausedScene:true)` → `PlaybackController.SeekPausedStill(us)` → `PlaybackSession.Seek(us - Snapshot.FromUs)`；视频图层与时钟位置按新位置跳转，但 `AudioPipe` 的 ffmpeg 混音仍是按旧会话起点 `fromUs` 生成的顺序流，`WasapiAudioSink` 恢复时直接继续从旧管道读，`WasapiAudioClock.Resume()` 也不重置 sink/管道。`QueuePreheat` 150ms 后的 `Prepare` 与按播放后的 `StartOrResumeNative` 又都因位置相同而复用旧会话，导致播放时画面在新位置、声音仍从旧起点开始。播放中跳转走 `Play(us)` 会重建会话，所以此前的 130 条测试与播放 bench 都没有覆盖到这条复用路径。
+- 修法（`src\LiteCut.App\Playback\PlaybackController.cs`）：
+  - 新增 `_nativePausedAudioStale`；`SeekPausedStill` 记录跳前位置，`eng.Seek` 成功后若位移 ≥ 1ms 置位。
+  - `StartOrResumeNative` 的「Paused 同位置」「Buffering 同目标」复用条件都要求 `!_nativePausedAudioStale`；不满足则 `DisposeEngine` 并按 `fromUs` 重建 `PlaybackSnapshot`、`AudioPipe`、`WasapiAudioClock`、解码器与会话。
+  - `Prepare` 仅在未 stale 时允许 Buffering/同位置早退，否则同样按目标位置重建，使暂停等待 150ms 后的预热引擎本身已带正确音频管道。
+  - 新建引擎与 `DisposeEngine` 清除 stale 标记；播放中 `Seek(us)` / `Play(us)` 的既有重建行为不变。
+- 排查用音频抓包（`src\LiteCut.App\Playback\Engine\WasapiAudio.cs`）：`WasapiAudioSink` 读取环境变量 `LITECUT_AUDIO_TAP`，在 Prime/Pump 把 PCM 写入设备缓冲的同时追加写入 s16le 文件；未设置环境变量时不创建文件、零开销，仅用于验证，不改变播放路径。
+- 验证（`.tmp\nle-perf\measure_seek_sync.ps1`：打开 `export_target2_8s.lcproj`（实际 14s：0–7s hand 1080p，7–14s main 3440×1440@60，A1 两段真实音轨）→ 预热 → 点 End 再按 PrevFrameButton 60 次到 13,000,000us → 等 1.8s → Play 2.5s）：
+  - 改前 `seek-bug-prefix-1` / `seek-bug-tap-prefix-1`（对照组）：点 End 后进入暂停预览，播放日志 `playback-start fromUs=13000000`，但整个日志只有一次 `native-engine-start fromUs=0 endUs=14000000`，没有重建引擎或音频命令。
+  - 改后 `seek-fix-1` / `seek-fix-tap-1`：跳后日志出现 `native-engine-start fromUs=13000000 endUs=14000000`，新的音频命令为 `-ss 6 -t 1 -i main_...mp4`（时间线 13–14s 对应 main 源 6–7s），随后 `playback-start fromUs=13000000`。
+  - PCM 互相关（48kHz 单声道，0.25–0.5s 窗，2ms 步长，滞后单位 sample，取最大）：改前 tap（RMS 0.0191）对旧起点参考 `hand_0-1s` **0.9982 @ -240**，对正确位置 `main_13-14s` 仅 0.4346；改后 tap（RMS 0.144）对 `main_13-14s` **0.982 @ -240**，对 `hand_0-1s` 0.4664。RMS 0.144/0.0191 分别与参考 0.137/0.0169 吻合；-240 样本≈5ms 为同源抽取的固定延迟，远小于 1 帧 16.67ms。
+  - 跨段回归 `pb-boundary-after-seekfix`（boundary_2clip_4k，播 10s）：`ok=true firstFrameMs=218.4 bufferMs=33.6 decoded=601 presented=595 dropped=0 superseded=0 stalls=3 maxGapMs=40.7 underrun=0 audio=mix`，无黑屏/漂移。
+- 构建 Release 0 警告 0 错误；全量测试 **130/130**（4.7s）。未升版本号（按用户口径这是 bugfix）：仍基于 `Alpha_v0.9.6`，加小修复尾缀 `Alpha_v0.9.6-01021644`（01-02 16:44）；`AssemblyVersion`/`FileVersion` 保持 `0.9.6.0`。
+- 证据：`.out\evidence\playback-engine\nle-perf-2027-01-02\seek-sync-2027-01-02\`（`seek-bug-prefix-1`、`seek-fix-1`、`seek-bug-tap-prefix-1`、`seek-fix-tap-1`、`pb-boundary-after-seekfix` 的 `result.json`/`applog.txt`、tap.raw 与参考 raw、`measure_seek_sync.ps1`、`measure_playback.ps1`）。

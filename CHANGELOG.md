@@ -1,7 +1,27 @@
 # 更新日志（CHANGELOG）
 
-LiteCut 发布记录。版本号规则：**正式版 v1.0.0 留到 Android 手机版发布之后**；当前稳定版为 **v0.9.1**（最新小修复 `v0.9.1-12201505`），最新测试版为 **Alpha_v0.9.6**（2027-01-02，分支 `exp/gpu-proxy-encode`，修 v0.9.5 验收反馈：顺序播放跨段黑屏、偏好迁移、帧率显示、导出进度条）；小修复不升版本号，沿用原版本号加 `-MMDDHHMM`（月日时分）尾缀，如 **v0.9.1-12201505**；只有功能/较大改动才升 x.y.z。要加试验性功能或改底层结构先测时，用 `Alpha_` + 对应的正式版版本号（如现时点大改叫 `Alpha_v0.9.1`）。
+LiteCut 发布记录。版本号规则：**正式版 v1.0.0 留到 Android 手机版发布之后**；当前稳定版为 **v0.9.1**（最新小修复 `v0.9.1-12201505`），最新测试版为 **Alpha_v0.9.6**（2027-01-02，分支 `exp/gpu-proxy-encode`，修 v0.9.5 验收反馈：顺序播放跨段黑屏、偏好迁移、帧率显示、导出进度条；随后小修复 `Alpha_v0.9.6-01021644` 修暂停态跳时间轴音画不同步）；小修复不升版本号，沿用原版本号加 `-MMDDHHMM`（月日时分）尾缀，如 **v0.9.1-12201505**；只有功能/较大改动才升 x.y.z。要加试验性功能或改底层结构先测时，用 `Alpha_` + 对应的正式版版本号（如现时点大改叫 `Alpha_v0.9.1`）。
 产物与校验和见 `dist\SHA256SUMS.txt`；每版的证据、根因与验证步骤见 `docs\REPORT.md`、`docs\VERIFY.md`、`issues.md`。
+
+## Alpha_v0.9.6-01021644 — 2027-01-02（小修复）
+
+> 分支 `exp/gpu-proxy-encode`：这是 `Alpha_v0.9.6` 的 bugfix，**不升版本号**，按小修复规则沿用原版本号加 `-01021644`（01-02 16:44）尾缀；修用户验收反馈「跳时间轴直接音画不同步」。未合入 main。
+
+### Fixed
+- **暂停态跳时间轴后音画不同步**：根因是暂停/预热态 `SeekPausedStill` 复用同一个播放会话，视频层和时钟按新位置跳转，但 `AudioPipe` 仍按旧会话起点顺序输出音频；`Prepare` 同位置早退、`StartOrResumeNative` 同位置复用，使播放时音频从旧起点开始，与画面错位。
+- 修法：`PlaybackController` 加 `_nativePausedAudioStale`；`SeekPausedStill` 检测到实际位移 ≥ 1ms 时置位；`StartOrResumeNative` 的暂停/缓冲复用分支与 `Prepare` 的同位置早退都要求未 stale，否则销毁会话并以目标位置重新创建 `PlaybackSnapshot`、`AudioPipe`、时钟与解码器；新会话及 `DisposeEngine` 清除标记。播放中跳转（走 `Play(us)`）行为不变。
+- 排查用 `LITECUT_AUDIO_TAP=<路径>` 环境变量可把 WASAPI 实际写入设备前的 PCM 导出为 s16le 抓包（默认不设，零开销）；`measure_seek_sync.ps1 -AudioTap` 自动设置。
+
+### Verified
+- 抓包对照（0.25–0.5s 窗归一互相关，48kHz 单声道）：修复前 `seek-bug-tap-prefix-1`（跳到 13s 播放，但引擎仍只有 fromUs=0 一次创建）抓包 RMS 0.0191，与旧起点 `hand_0-1s` 相关 **0.9982**、与正确位置 `main_13-14s` 仅 0.4346；修复后 `seek-fix-tap-1`（跳后 1.8s 重建 `native-engine-start fromUs=13000000`，音频参数 `-ss 6 -t 1`）抓包 RMS 0.144，与 `main_13-14s` 相关 **0.982**、与旧起点 0.4664；最佳滞后 -240 样本 ≈5ms（与参考同源抽取，远小于一帧 16.67ms）。
+- 顺序跨段回归 `pb-boundary-after-seekfix`：`firstFrameMs=218.4 bufferMs=33.6 decoded=601 presented=595 dropped=0 superseded=0 stalls=3 maxGapMs=40.7 underrun=0 audio=mix`，无黑屏/漂移。
+- Release 构建 0 警告 0 错误；全量测试 **130/130**（4.7s）。
+
+### 打包
+- 绿色包 `dist\LiteCut-Alpha_v0.9.6-01021644-win-x64-green.zip` **99,511,976 B**（SHA256 `d8e3dfb0c5109b7ae76dca16ab259c49624cd07d1d6d069db7b028aa4966de34`）；安装包 `dist\LiteCut-Alpha_v0.9.6-01021644-win-x64-setup.exe` **69,759,962 B**（SHA256 `b1f55eb292341ab547290a4af2ef4ce5bc9bbad68f70da2d8f800419ca08eb73`）；`dist\SHA256SUMS.txt` 顶部已同步新两行（旧 v0.9.6 校验和保留）。绿色包 270 条目、含 `LiteCut.exe`/`tools\ffmpeg\ffmpeg.exe`、不含 `Config`；publish exe FileVersion 0.9.6.0、ProductVersion `Alpha_v0.9.6-01021644+eaf2e46…`。未跑冷启动/空闲内存测量（避免弹窗干扰）。
+
+### 证据
+- `.out\evidence\playback-engine\nle-perf-2027-01-02\seek-sync-2027-01-02\`；细节见 `docs\PLAYBACK-ENGINE-PLAN.md` §37。
 
 ## Alpha_v0.9.6 — 2027-01-02（测试版，待用户验收）
 

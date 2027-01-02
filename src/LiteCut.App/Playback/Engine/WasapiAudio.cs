@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using LiteCut.Core.Playback;
 
@@ -113,6 +114,9 @@ internal sealed class WasapiAudioSink : IDisposable
     private readonly byte[] _s16 = new byte[16384 * 4];
     private int _pendingFrames, _pendingOff;
     private float[] _fconv = new float[16384 * 2];
+    // 诊断：环境变量 LITECUT_AUDIO_TAP=<文件路径> 时，把真正写进设备的 PCM 原样落盘（s16/48k/立体声，
+    // 与 AudioPipe 同格式），用于核对暂停态 seek 后音频流的起点。不设置时零开销，仅排查用。
+    private readonly FileStream? _tap;
 
     private long _posFrames, _posTicks;
     private long _realFrames, _underrunFrames;
@@ -216,6 +220,13 @@ internal sealed class WasapiAudioSink : IDisposable
         hr = _client.SetEventHandle(_eventHandle);
         if (hr < 0) throw new InvalidOperationException($"IAudioClient.SetEventHandle hr=0x{hr:X8}");
 
+        var tapPath = Environment.GetEnvironmentVariable("LITECUT_AUDIO_TAP");
+        if (!string.IsNullOrEmpty(tapPath))
+        {
+            try { _tap = new FileStream(tapPath, FileMode.Create, FileAccess.Write, FileShare.Read); }
+            catch { _tap = null; }
+        }
+
         _thread = new Thread(PumpLoop) { IsBackground = true, Name = "LiteCut.Wasapi.Pump" };
         _thread.Start();
     }
@@ -267,6 +278,7 @@ internal sealed class WasapiAudioSink : IDisposable
             hr = render.GetBuffer(want, out IntPtr dst);
             if (hr < 0) break;
             CopyPcm(dst, _pendingOff, (int)want);
+            TapPcm(_pendingOff, (int)want);
             render.ReleaseBuffer(want, 0);
             _pendingOff += (int)want;
             _pendingFrames -= (int)want;
@@ -306,6 +318,13 @@ internal sealed class WasapiAudioSink : IDisposable
         }
     }
 
+    private void TapPcm(int frameOffset, int frames)
+    {
+        var tap = _tap;
+        if (tap is null || frames <= 0) return;
+        try { lock (tap) { tap.Write(_s16, frameOffset * 4, frames * 4); } } catch { }
+    }
+
     /// <summary>首次 Start 前预填设备缓冲（最多 120 ms；数据未到最多等 600 ms）。</summary>
     private void Prime()
     {
@@ -326,6 +345,7 @@ internal sealed class WasapiAudioSink : IDisposable
             hr = _render!.GetBuffer((uint)frames, out IntPtr dst);
             if (hr < 0) break;
             CopyPcm(dst, 0, frames);
+            TapPcm(0, frames);
             _render.ReleaseBuffer((uint)frames, 0);
             Interlocked.Add(ref _realFrames, frames);
             got += frames;
@@ -365,6 +385,7 @@ internal sealed class WasapiAudioSink : IDisposable
         _dispose = true;
         _running = false;
         try { _client?.Stop(); } catch { }
+        try { _tap?.Flush(); _tap?.Dispose(); } catch { }
         try
         {
             if (_eventHandle != IntPtr.Zero)

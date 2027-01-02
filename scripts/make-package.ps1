@@ -14,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-$versionLabel = 'Alpha_v0.9.6'
+$versionLabel = 'Alpha_v0.9.6-01021644'
 $publishDir = Join-Path $root '.tmp\publish'
 $distDir = Join-Path $root 'dist'
 $zipPath = Join-Path $distDir "LiteCut-$versionLabel-win-x64-green.zip"

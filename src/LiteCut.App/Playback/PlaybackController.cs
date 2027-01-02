@@ -56,6 +56,9 @@ public sealed class PlaybackController : IDisposable
     private WasapiAudioClock? _nativeClock;
     private long _nativeSessionFromUs;
     private long _nativeRequestedFromUs;
+    // 暂停态 scrub 复用同一会话时只移动了画面/时钟（PlaybackSession.Seek），AudioPipe 的混音仍从
+    // 建会话时的 fromUs 顺序输出。一旦挪过位置，这个会话的音频就不再对齐：按播放/预热必须整段重建。
+    private bool _nativePausedAudioStale;
     private volatile bool _nativePresentFailed;
     private long _nativeStateSinceTicks;
     private long _nativeProgressSeen = -1;
@@ -370,8 +373,14 @@ public sealed class PlaybackController : IDisposable
         if (eng.State is EngineSessionState.Ended or EngineSessionState.Idle) return false;
         if (us < _snapshot.FromUs || us >= _endUs) return false;
         if (_nativePresentFailed) return false;
+        long cur = _snapshot.FromUs + Math.Max(0, eng.ClockPositionUs);
         PositionUs = Math.Max(0, us);
-        try { eng.Seek(us - _snapshot.FromUs); return true; }
+        try
+        {
+            eng.Seek(us - _snapshot.FromUs);
+            if (Math.Abs(us - cur) >= 1_000) _nativePausedAudioStale = true;
+            return true;
+        }
         catch { return false; }
     }
 
@@ -415,7 +424,7 @@ public sealed class PlaybackController : IDisposable
             var st = existing.State;
             long cur = _snapshot.FromUs + Math.Max(0, existing.ClockPositionUs);
             bool samePos = Math.Abs(cur - fromUs) < 60_000;
-            if (st == EngineSessionState.Paused && samePos)
+            if (st == EngineSessionState.Paused && samePos && !_nativePausedAudioStale)
             {
                 if (autoPlay) existing.Play();
                 return;
@@ -424,7 +433,8 @@ public sealed class PlaybackController : IDisposable
             // 不要重建引擎，直接接上这次 seek 的播放意图（重建只会再付一次冷缓冲）。
             long inFlightTargetUs = _snapshot.FromUs + existing.RequestedTargetUs;
             if (st == EngineSessionState.Buffering &&
-                (Math.Abs(_nativeRequestedFromUs - fromUs) < 60_000 || Math.Abs(inFlightTargetUs - fromUs) < 60_000))
+                (Math.Abs(_nativeRequestedFromUs - fromUs) < 60_000 || Math.Abs(inFlightTargetUs - fromUs) < 60_000) &&
+                !_nativePausedAudioStale)
             {
                 if (autoPlay) existing.Play();
                 return;
@@ -498,6 +508,7 @@ public sealed class PlaybackController : IDisposable
         }
         _snapshot = snap;
         _engine = eng;
+        _nativePausedAudioStale = false;
         _nativePipe = pipe;
         _nativeClock = clock as WasapiAudioClock;
         _nativeSessionFromUs = fromUs;
@@ -532,14 +543,15 @@ public sealed class PlaybackController : IDisposable
         if (_engine is { } existing && _snapshot is not null)
         {
             var st = existing.State;
-            if (st == EngineSessionState.Buffering) return; // 正在缓冲/定位，别打断
-            if (st is EngineSessionState.Paused or EngineSessionState.Playing)
+            if (!_nativePausedAudioStale)
             {
-                long cur = _snapshot.FromUs + Math.Max(0, existing.ClockPositionUs);
-                if (Math.Abs(cur - fromUs) < 60_000) return; // 已在目标位置
-                try { existing.Seek(fromUs - _snapshot.FromUs); } catch { }
-                LiteCut.App.App.Log.Info("native-engine-prepare", ("fromUs", fromUs), ("reuse", true));
-                return;
+                if (st == EngineSessionState.Buffering) return; // 正在缓冲/定位，别打断
+                if (st is EngineSessionState.Paused or EngineSessionState.Playing)
+                {
+                    long cur = _snapshot.FromUs + Math.Max(0, existing.ClockPositionUs);
+                    if (Math.Abs(cur - fromUs) < 60_000) return; // 已在目标位置
+                    // 位置不同：不能只让会话 seek（AudioPipe 还停在建会话时的起点），下面按新位置重建。
+                }
             }
         }
         try
@@ -749,6 +761,7 @@ public sealed class PlaybackController : IDisposable
         var eng = _engine;
         _engine = null;
         _snapshot = null;
+        _nativePausedAudioStale = false;
         Volatile.Write(ref _nativeClipId, null);
         _nativePresentFailed = false;
         if (eng is null) return;
