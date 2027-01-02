@@ -92,6 +92,9 @@ public sealed class Preferences
             if (prefs is null) throw new JsonException("内容为空");
             if (!string.Equals(prefs.Schema, AppInfo.PreferencesSchema, StringComparison.Ordinal))
                 throw new JsonException($"schema 不是 {AppInfo.PreferencesSchema}");
+            // v1 曾把旧「预览画质」自动迁成 720p/1080p 代理档位，用户没选过也会悄悄起 CPU 代理。
+            // 升级到 v2 时一次性退回原画；此后用户亲手选的来源（Version=2）不再被重置。
+            if (prefs.Version < 2) prefs.PreviewSource = SourceOriginal;
             prefs.Normalize();
             return prefs;
         }
@@ -113,6 +116,7 @@ public sealed class Preferences
     {
         Schema = AppInfo.PreferencesSchema;
         if (Version <= 0) Version = 1;
+        if (Version < 2) Version = 2;
         Language = string.IsNullOrWhiteSpace(Language) ? DefaultLanguage() : Language.Trim();
         // 繁体 locale 统一为 zh-TC（旧版偏好里存过 zh-TW 的自动迁移）。
         if (string.Equals(Language, "zh-TW", StringComparison.OrdinalIgnoreCase)) Language = "zh-TC";
@@ -160,8 +164,9 @@ public sealed class Preferences
         }
         else if (legacyQuality is "high" or "medium" or "low")
         {
-            var wantId = legacyQuality switch { "high" => "1080p", "medium" => "720p", _ => "540p" };
-            source = presets.FirstOrDefault(p => string.Equals(p.Id, wantId, StringComparison.OrdinalIgnoreCase))?.Id ?? SourceOriginal;
+            // 旧 PreviewQuality 是预览抽帧画质（高/中/低），不是代理档位；它会让 4K 原片被降采样、
+            // 被误配成 720p libx264 代理。一律迁回原画，需要的用户可再手动选代理预设。
+            source = SourceOriginal;
         }
         else if (PreviewQuality is null && legacyPresetId.Length > 0)
         {

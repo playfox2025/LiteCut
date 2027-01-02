@@ -5,7 +5,7 @@ using LiteCut.Core.Model;
 
 namespace LiteCut.Core.Export;
 
-public sealed record ExportProgress(double Fraction, long OutTimeUs, double Speed);
+public sealed record ExportProgress(double Fraction, long OutTimeUs, double Speed, bool Finalizing = false);
 
 public sealed record ExportResult(
     bool Ok,
@@ -68,6 +68,9 @@ public sealed class ExportService
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
+                // ffmpeg 日志/进度是 UTF-8；不指定会按控制台代码页解码，中文路径与 mp4 错误会变乱码。
+                StandardOutputEncoding = new UTF8Encoding(false),
+                StandardErrorEncoding = new UTF8Encoding(false),
             };
             foreach (var a in args) psi.ArgumentList.Add(a);
 
@@ -82,7 +85,11 @@ public sealed class ExportService
                     var fraction = ParseProgress(line, plan.DurationUs, out var outUs);
                     if (fraction is { } f)
                     {
-                        progress?.Report(new ExportProgress(f, outUs, (double)outUs / Math.Max(1, started.Elapsed.TotalMilliseconds) * 1000));
+                        // out_time 到达片尾只代表最后一帧已编码；ffmpeg 还要写 trailer、+faststart 还会重写索引。
+                        // 此时进程尚未退出，不能报 100%，统一显示“正在完成收尾…”，成功后才由窗口置 100%。
+                        var finalizing = f >= 1.0;
+                        progress?.Report(new ExportProgress(finalizing ? 0.99 : f, outUs,
+                            (double)outUs / Math.Max(1, started.Elapsed.TotalMilliseconds) * 1000, finalizing));
                     }
                 }
             });
@@ -131,7 +138,7 @@ public sealed class ExportService
         }
     }
 
-    private static double? ParseProgress(string line, long durationUs, out long outUs)
+    internal static double? ParseProgress(string line, long durationUs, out long outUs)
     {
         outUs = 0;
         var idx = line.IndexOf("out_time_us=", StringComparison.Ordinal);
@@ -144,7 +151,9 @@ public sealed class ExportService
         idx = line.IndexOf("out_time_ms=", StringComparison.Ordinal);
         if (idx >= 0 && long.TryParse(line[(idx + 12)..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var ms))
         {
-            outUs = ms * 1000;
+            // ffmpeg 的 -progress 输出里 out_time_ms 实际也是微秒（历史遗留的命名错误），
+            // 再乘 1000 会让进度瞬间冲到 100%（8 秒视频编码到 8ms 就“完成”）。
+            outUs = ms;
             return durationUs <= 0 ? 0 : Math.Clamp((double)outUs / durationUs, 0, 1);
         }
 

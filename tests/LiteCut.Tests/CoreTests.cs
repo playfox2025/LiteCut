@@ -170,10 +170,9 @@ public static class CoreTests
 
             var med = new Preferences { PreviewQuality = "medium" };
             med.Normalize();
-            Check.Equal("720p", med.PreviewSource, "旧「中」画质迁移到 720p 预设");
-            Check.Equal("720p", med.ActivePreset?.Id, "当前预设 720p");
-            Check.Equal(1280, med.ProxyWidth, "720p 宽");
-            Check.Equal(720, med.ProxyHeight, "720p 高");
+            Check.Equal(Preferences.SourceOriginal, med.PreviewSource, "旧「中」抽帧画质迁回原画，不自动选 720p 代理");
+            Check.True(med.ActivePreset is null, "迁回原画后不起代理");
+            Check.Equal(2, med.Version, "偏好升级到 v2");
             Check.True(med.PreviewQuality is null, "迁移后旧画质字段清空");
             var dir = TempDir();
             try
@@ -181,14 +180,14 @@ public static class CoreTests
                 var path = Path.Combine(dir, "preferences.json");
                 med.Save(path);
                 var loaded = Preferences.Load(path, out _, out _);
-                Check.Equal("720p", loaded.PreviewSource, "迁移结果保存后再读不回到原画");
+                Check.Equal(Preferences.SourceOriginal, loaded.PreviewSource, "迁移结果保存后再读仍是原画");
             }
             finally { Cleanup(dir); }
 
             var high = new Preferences { PreviewQuality = "high" }; high.Normalize();
-            Check.Equal("1080p", high.PreviewSource, "旧「高」迁移到 1080p");
+            Check.Equal(Preferences.SourceOriginal, high.PreviewSource, "旧「高」迁回原画");
             var low = new Preferences { PreviewQuality = "low" }; low.Normalize();
-            Check.Equal("540p", low.PreviewSource, "旧「低」迁移到 540p");
+            Check.Equal(Preferences.SourceOriginal, low.PreviewSource, "旧「低」迁回原画");
             var auto = new Preferences { PreviewQuality = "auto" }; auto.Normalize();
             Check.Equal(Preferences.SourceOriginal, auto.PreviewSource, "旧「自动」迁移为原画");
 
@@ -205,6 +204,35 @@ public static class CoreTests
             var curated = new Preferences { ProxyWidth = 1280, ProxyHeight = 720, ProxyFps = 30 };
             curated.Normalize();
             Check.Equal(3, curated.ProxyPresets.Count, "与内置档重复的旧值不再另建自定义");
+        });
+
+        TestRunner.Add("prefs: v1 落盘的 720p 自动迁移在升级后重置一次，v2 手选保持", () =>
+        {
+            var dir = TempDir();
+            try
+            {
+                var path = Path.Combine(dir, "preferences.json");
+                File.WriteAllText(path,
+                    "{\"schema\":\"litecut.preferences\",\"version\":1,\"previewSource\":\"720p\",\"proxyPresetId\":\"720p\"}");
+                var v1 = Preferences.Load(path, out var recovered, out var error);
+                Check.False(recovered, "v1 文件正常读取: " + error);
+                Check.Equal(Preferences.SourceOriginal, v1.PreviewSource, "v1 残留的 720p 重置为原画");
+                Check.Equal(2, v1.Version, "升级后版本为 2");
+
+                v1.PreviewSource = "720p";
+                v1.Save(path);
+                var chosen = Preferences.Load(path, out _, out _);
+                Check.Equal("720p", chosen.PreviewSource, "v2 用户手选的 720p 保存后保持");
+                Check.Equal("720p", chosen.ActivePreset?.Id, "v2 当前预设 720p");
+
+                var legacyPath = Path.Combine(dir, "legacy.json");
+                File.WriteAllText(legacyPath,
+                    "{\"schema\":\"litecut.preferences\",\"previewQuality\":\"medium\"}");
+                var legacy = Preferences.Load(legacyPath, out _, out _);
+                Check.Equal(Preferences.SourceOriginal, legacy.PreviewSource, "旧文件只有抽帧画质时迁回原画");
+                Check.True(legacy.PreviewQuality is null, "旧字段清洗");
+            }
+            finally { Cleanup(dir); }
         });
 
         TestRunner.Add("prefs: 预览代理预设列表、排序与保存往返", () =>

@@ -8,6 +8,27 @@ internal static class ExportTests
 {
     public static void Register()
     {
+        TestRunner.Add("export: 进度解析把 out_time_us/out_time_ms 都当微秒（不放大 1000 倍）", () =>
+        {
+            var f = ExportService.ParseProgress("out_time_us=1300000", 8_000_000, out var us);
+            Check.Equal(1_300_000L, us, "out_time_us 原值");
+            Check.Equal(0.1625, Math.Round(f ?? -1, 4), "1.3s/8s");
+            var m = ExportService.ParseProgress("out_time_ms=1300000", 8_000_000, out var us2);
+            Check.Equal(1_300_000L, us2, "out_time_ms 也是微秒");
+            Check.Equal(0.1625, Math.Round(m ?? -1, 4), "不能一过 8ms 就 100%");
+            var end = ExportService.ParseProgress("out_time_ms=8000000", 8_000_000, out _);
+            Check.Equal(1.0, Math.Round(end ?? -1, 4), "真正播到 8s 才 100%");
+            Check.True(ExportService.ParseProgress("speed=1.0x", 8_000_000, out _) == null, "无关行返回 null");
+        });
+
+        TestRunner.Add("export: 帧率显示约分，整数帧率不带 /1000", () =>
+        {
+            Check.Equal("60", new ExportSettings { FpsNum = 60000, FpsDen = 1000 }.FpsText, "60000/1000 显示 60");
+            Check.Equal("30", new ExportSettings { FpsNum = 30000, FpsDen = 1000 }.FpsText, "30000/1000 显示 30");
+            Check.Equal("30000/1001", new ExportSettings { FpsNum = 30000, FpsDen = 1001 }.FpsText, "29.97 保持分数");
+            Check.Equal("25", new ExportSettings { FpsNum = 25, FpsDen = 1 }.FpsText, "25 显示 25");
+        });
+
         TestRunner.Add("export: 13 个预设（含默认素材规格档）的容器与编码器齐全", () =>
         {
             Check.Equal(13, ExportPresets.All.Count, "预设数量");

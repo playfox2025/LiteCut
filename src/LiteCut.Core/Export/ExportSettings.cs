@@ -21,9 +21,33 @@ public sealed class ExportSettings
 
     public long DurationUs => Math.Max(0, EndUs - StartUs);
 
-    public string FpsText => FpsDen == 1
-        ? FpsNum.ToString(CultureInfo.InvariantCulture)
-        : string.Format(CultureInfo.InvariantCulture, "{0}/{1}", FpsNum, FpsDen);
+    public string FpsText
+    {
+        get
+        {
+            // 素材探测回来的 60000/1000、30000/1000 直接展示成 60000/1000 很怪；约分后 60/1 显示 60，
+            // 30000/1001 这类真正的小数帧率保持原分数。
+            var num = Math.Max(1, FpsNum);
+            var den = Math.Max(1, FpsDen);
+            var gcd = Gcd(num, den);
+            num /= gcd;
+            den /= gcd;
+            return den == 1
+                ? num.ToString(CultureInfo.InvariantCulture)
+                : string.Format(CultureInfo.InvariantCulture, "{0}/{1}", num, den);
+        }
+    }
+
+    private static int Gcd(int a, int b)
+    {
+        while (b != 0)
+        {
+            var t = a % b;
+            a = b;
+            b = t;
+        }
+        return a;
+    }
 
     public static ExportSettings Create(ExportPreset preset, ProjectDocument doc, string outputPath, bool useInOut)
     {

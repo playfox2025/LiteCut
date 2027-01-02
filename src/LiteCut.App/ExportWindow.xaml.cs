@@ -252,15 +252,41 @@ public partial class ExportWindow : Window
         Progress.Value = 0;
         ProgressText.Text = Loc["export.exporting"];
         _watch.Restart();
+        // 剩余时间用“总耗时估计”做指数平滑：早期几帧的比值波动很大，直接外推会从几分钟跳到几十秒。
+        var etaTotalMs = double.NaN;
+        var etaLastUpdateMs = 0.0;
         var progress = new Progress<ExportProgress>(p =>
         {
-            Progress.Value = p.Fraction;
-            var eta = p.Fraction > 0.01
-                ? TimeSpan.FromSeconds(_watch.Elapsed.TotalSeconds / p.Fraction * (1 - p.Fraction))
-                : TimeSpan.Zero;
-            ProgressText.Text = Loc.Format("export.progress",
-                (p.Fraction * 100).ToString("0", CultureInfo.InvariantCulture),
-                TimecodeText(eta));
+            if (p.Finalizing)
+            {
+                Progress.Value = 0.99;
+                ProgressText.Text = Loc["export.finalizing"];
+                return;
+            }
+            // 成功之前进度条与数字都封顶 99%：最后一帧编码完到 ffmpeg 真正退出之间还有 trailer / faststart 收尾。
+            Progress.Value = Math.Min(0.99, p.Fraction);
+            var percent = Math.Min(99, (int)Math.Floor(p.Fraction * 100 + 1e-9));
+            var percentText = percent.ToString(CultureInfo.InvariantCulture);
+            // 前 2% 的样本太少，外推没有意义：只报百分比，等样本稳定后再给剩余时间。
+            if (p.Fraction < 0.02)
+            {
+                ProgressText.Text = Loc.Format("export.estimating", percentText);
+                return;
+            }
+            var elapsedMs = _watch.Elapsed.TotalMilliseconds;
+            var instantTotalMs = elapsedMs / p.Fraction;
+            if (double.IsNaN(etaTotalMs))
+            {
+                etaTotalMs = instantTotalMs;
+                etaLastUpdateMs = elapsedMs;
+            }
+            else if (elapsedMs - etaLastUpdateMs >= 400)
+            {
+                etaTotalMs = etaTotalMs * 0.75 + instantTotalMs * 0.25;
+                etaLastUpdateMs = elapsedMs;
+            }
+            var eta = TimeSpan.FromSeconds(Math.Max(0, etaTotalMs - elapsedMs) / 1000.0);
+            ProgressText.Text = Loc.Format("export.progress", percentText, TimecodeText(eta));
         });
 
         // 每次导出用独立的文字层临时目录，导出结束（成功/取消/失败）后整目录删掉，不在 temp 里留 PNG。
@@ -300,10 +326,13 @@ public partial class ExportWindow : Window
         }
         else if (result.Canceled)
         {
+            Progress.Value = 0;
             ProgressText.Text = Loc["export.cancelled"];
         }
         else
         {
+            Progress.Value = 0;
+            ProgressText.Text = Loc["export.failedState"];
             if (result.Error?.StartsWith("ffmpeg-missing:", StringComparison.Ordinal) == true)
             {
                 var missing = result.Error["ffmpeg-missing:".Length..];

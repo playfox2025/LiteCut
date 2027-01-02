@@ -14,4 +14,8 @@
     <EmbeddedResource Include="I18n\Strings.zh-TC.json" LogicalName="LiteCut.Core.I18n.Strings.zh-TC.json" WithCulture="false" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="LiteCut.Tests" />
+  </ItemGroup>
+
 </Project>
