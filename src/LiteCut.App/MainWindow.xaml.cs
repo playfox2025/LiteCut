@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -241,7 +242,7 @@ public partial class MainWindow : Window
         BinEmpty.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void ImportDialog()
+    private async void ImportDialog()
     {
         var media = Loc["dlg.filter.media"];
         var all = Loc["dlg.filter.all"];
@@ -252,27 +253,42 @@ public partial class MainWindow : Window
             Title = Loc["bin.import"],
             Filter = $"{media} ({pattern})|{pattern}|{all}|*.*"
         };
-        if (dlg.ShowDialog(this) == true) AddFiles(dlg.FileNames);
+        if (dlg.ShowDialog(this) == true) await AddFilesAsync(dlg.FileNames);
     }
 
-    private void AddFiles(IEnumerable<string> paths) => ImportFiles(paths);
+    private Task AddFilesAsync(IEnumerable<string> paths) => ImportFilesAsync(paths);
 
-    private List<Asset> ImportFiles(IEnumerable<string> paths)
+    private const int ImportProbeParallelism = 4;
+
+    private sealed class ImportCandidate
+    {
+        public required string FullPath { get; init; }
+        public required MediaKind Kind { get; init; }
+        public FileInfo? Info { get; set; }
+        public MediaInfo? Probe { get; set; }
+        public bool Missing { get; set; }
+        public Exception? Failure { get; set; }
+    }
+
+    private async Task<List<Asset>> ImportFilesAsync(IEnumerable<string> paths)
     {
         var imported = new List<Asset>();
         var added = 0;
         var failed = 0;
         var skipped = 0;
+        var project = _project;
         var originalCursor = Cursor;
         Cursor = Cursors.Wait;
         try
         {
+            var known = new HashSet<string>(project.Assets.Select(a => a.Path), StringComparer.OrdinalIgnoreCase);
+            var candidates = new List<ImportCandidate>();
             foreach (var raw in paths)
             {
                 string full;
                 try { full = Path.GetFullPath(raw); }
                 catch { skipped++; continue; }
-                if (_project.Assets.Any(a => string.Equals(a.Path, full, StringComparison.OrdinalIgnoreCase)))
+                if (!known.Add(full))
                 {
                     skipped++;
                     continue;
@@ -286,23 +302,56 @@ public partial class MainWindow : Window
                     continue;
                 }
 
+                candidates.Add(new ImportCandidate { FullPath = full, Kind = kind });
+            }
+
+            if (candidates.Count > 0)
+            {
+                // 探测要起 ffmpeg 子进程并等它结束，放到有界的后台线程做；UI 线程只负责最后落表。
+                var pending = new ConcurrentQueue<ImportCandidate>(candidates);
+                var workers = Math.Min(ImportProbeParallelism, candidates.Count);
+                var probeWorkers = new Task[workers];
+                for (var i = 0; i < workers; i++)
+                {
+                    probeWorkers[i] = Task.Factory.StartNew(() =>
+                    {
+                        while (pending.TryDequeue(out var candidate)) ProbeImportCandidate(candidate);
+                    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                }
+                await Task.WhenAll(probeWorkers);
+            }
+
+            // 探测期间工程可能被关闭/替换：丢弃这一批，避免把资产写进别的工程。
+            if (!ReferenceEquals(_project, project))
+            {
+                App.Log.Warn("import-discarded", ("count", candidates.Count));
+                return imported;
+            }
+
+            foreach (var candidate in candidates)
+            {
+                if (candidate.Missing) { skipped++; continue; }
+                if (candidate.Failure is not null)
+                {
+                    skipped++;
+                    App.Log.Error("import-failed", ("path", candidate.FullPath), ("exception", candidate.Failure));
+                    continue;
+                }
+                if (candidate.Info is not FileInfo info) { skipped++; continue; }
+                if (_project.Assets.Any(a => string.Equals(a.Path, candidate.FullPath, StringComparison.OrdinalIgnoreCase)))
+                {
+                    skipped++;
+                    continue;
+                }
+
                 try
                 {
-                    var info = new FileInfo(full);
-                    if (!info.Exists) { skipped++; continue; }
-
-                    MediaInfo? probe = null;
-                    if (App.Probe is not null)
-                    {
-                        try { probe = App.Probe.Probe(full); }
-                        catch (Exception ex) { App.Log.Warn("probe-failed", ("path", full), ("exception", ex)); }
-                    }
-
+                    var probe = candidate.Probe;
                     var asset = new Asset
                     {
-                        Path = full,
+                        Path = candidate.FullPath,
                         Name = info.Name,
-                        Kind = kind switch
+                        Kind = candidate.Kind switch
                         {
                             MediaKind.Video => AssetKind.Video,
                             MediaKind.Audio => AssetKind.Audio,
@@ -310,8 +359,8 @@ public partial class MainWindow : Window
                         },
                         SizeBytes = info.Length,
                         MtimeUtc = info.LastWriteTimeUtc.ToString("O"),
-                        HasVideo = probe?.HasVideo ?? kind is MediaKind.Video or MediaKind.Image,
-                        HasAudio = probe?.HasAudio ?? kind is MediaKind.Video or MediaKind.Audio,
+                        HasVideo = probe?.HasVideo ?? candidate.Kind is MediaKind.Video or MediaKind.Image,
+                        HasAudio = probe?.HasAudio ?? candidate.Kind is MediaKind.Video or MediaKind.Audio,
                         DurationUs = probe?.DurationUs ?? 0,
                         Width = probe?.Width > 0 ? probe.Width : null,
                         Height = probe?.Height > 0 ? probe.Height : null,
@@ -330,7 +379,7 @@ public partial class MainWindow : Window
                     added++;
                     if (probe is { Ok: false }) failed++;
                     App.Log.Info("import-asset",
-                        ("path", full),
+                        ("path", candidate.FullPath),
                         ("kind", asset.Kind),
                         ("durationUs", asset.DurationUs),
                         ("size", $"{asset.Width}x{asset.Height}"),
@@ -339,7 +388,7 @@ public partial class MainWindow : Window
                 catch (Exception ex)
                 {
                     skipped++;
-                    App.Log.Error("import-failed", ("path", full), ("exception", ex));
+                    App.Log.Error("import-failed", ("path", candidate.FullPath), ("exception", ex));
                 }
             }
         }
@@ -374,6 +423,23 @@ public partial class MainWindow : Window
         if (failed > 0) App.Log.Warn("import-corrupt", ("count", failed));
         if (skipped > 0) App.Log.Warn("import-skipped", ("count", skipped));
         return imported;
+    }
+
+    private void ProbeImportCandidate(ImportCandidate candidate)
+    {
+        try
+        {
+            var info = new FileInfo(candidate.FullPath);
+            if (!info.Exists) { candidate.Missing = true; return; }
+            candidate.Info = info;
+            if (App.Probe is null) return;
+            try { candidate.Probe = App.Probe.Probe(candidate.FullPath); }
+            catch (Exception ex) { App.Log.Warn("probe-failed", ("path", candidate.FullPath), ("exception", ex)); }
+        }
+        catch (Exception ex)
+        {
+            candidate.Failure = ex;
+        }
     }
 
     // ---------------- 预览代理后台队列（Alpha_v0.9.2，与 issue #2 一起） ----------------
@@ -764,7 +830,8 @@ public partial class MainWindow : Window
                         _waveformCts = cts;
                         try
                         {
-                            var peaks = await WaveformCache.LoadOrBuildAsync(_ffmpegPath, asset, dir, cts.Token);
+                            // 进程启动与管道读取都放到后台线程，避免在 UI 线程上同步 Start 造成停顿。
+                            var peaks = await Task.Run(() => WaveformCache.LoadOrBuildAsync(_ffmpegPath, asset, dir, cts.Token));
                             if (cts.IsCancellationRequested || _playback.IsActive) { /* 被播放打断：等停播后重来 */
                                 App.Log.Info("waveform-yielded", ("asset", asset.Id));
                             }
@@ -1971,7 +2038,7 @@ public partial class MainWindow : Window
 
     /// <summary>命令行/文件关联入口（M2 起可用），也供 OpenProject 复用。</summary>
     /// <summary>资源管理器右键入口：把文件直接导入素材箱（SPEC M7）。</summary>
-    public void ImportFromShell(IEnumerable<string> paths)
+    public async void ImportFromShell(IEnumerable<string> paths)
     {
         var list = paths.Where(File.Exists).ToList();
         if (list.Count == 0) return;
@@ -1984,20 +2051,20 @@ public partial class MainWindow : Window
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Question);
             if (answer == MessageBoxResult.Yes)
             {
-                ImportToTimeline(list);
+                await ImportToTimelineAsync(list);
                 return;
             }
         }
 
-        AddFiles(list);
+        await AddFilesAsync(list);
         MarkDirty();
         StatusText.Text = string.Format(Loc["bin.imported"], list.Count);
     }
 
-    private void ImportToTimeline(List<string> files)
+    private async Task ImportToTimelineAsync(List<string> files)
     {
         if (_session is null) return;
-        var assets = ImportFiles(files);
+        var assets = await ImportFilesAsync(files);
         if (assets.Count == 0) return;
         var cursor = Timeline.PlayheadUs;
         var added = 0;
@@ -2152,12 +2219,12 @@ public partial class MainWindow : Window
 
     // ---------------- 资源管理器拖入时间轴（v0.3 UI-2） ----------------
 
-    private void OnTimelineFilesDropped(object? sender, TimelineControl.FilesDropEventArgs e) => ImportDroppedFiles(e.Files, e.Position);
+    private void OnTimelineFilesDropped(object? sender, TimelineControl.FilesDropEventArgs e) => _ = ImportDroppedFilesAsync(e.Files, e.Position);
 
-    private void ImportDroppedFiles(string[] files, Point position)
+    private async Task ImportDroppedFilesAsync(string[] files, Point position)
     {
         if (_session is null) return;
-        var assets = ImportFiles(files);
+        var assets = await ImportFilesAsync(files);
         if (assets.Count == 0) return;
 
         var time = Math.Max(0, Timeline.TimeAtX(position.X));
@@ -2335,9 +2402,9 @@ public partial class MainWindow : Window
         if (e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
         var p = e.GetPosition(Timeline);
         if (_session is not null && p.X >= 0 && p.Y >= 0 && p.X <= Timeline.ActualWidth && p.Y <= Timeline.ActualHeight)
-            ImportDroppedFiles(files, p);
+            _ = ImportDroppedFilesAsync(files, p);
         else
-            AddFiles(files);
+            _ = AddFilesAsync(files);
     }
 
     // ---------- 快捷键与关闭 ----------

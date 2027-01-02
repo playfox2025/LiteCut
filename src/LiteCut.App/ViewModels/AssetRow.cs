@@ -14,6 +14,7 @@ public sealed class AssetRow : INotifyPropertyChanged
 {
     private static readonly HashSet<string> ThumbPending = new(StringComparer.OrdinalIgnoreCase);
     private static readonly object ThumbLock = new();
+    private static readonly SemaphoreSlim ThumbGate = new(1, 1);
 
     private readonly MediaProbe? _probe;
     private readonly string? _error;
@@ -81,7 +82,9 @@ public sealed class AssetRow : INotifyPropertyChanged
         _ = Task.Run(() =>
         {
             byte[]? bytes = null;
+            ThumbGate.Wait();
             try { bytes = probe.ExtractThumbnail(path); } catch { }
+            finally { ThumbGate.Release(); }
             if (bytes is null || bytes.Length == 0) return;
             try
             {

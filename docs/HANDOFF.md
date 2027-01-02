@@ -2,6 +2,8 @@
 
 > 更新：2027-01-02（见 §7「启动指标 / 两版方向等用户重新决定」交接） · 交接给下一个会话。旧版流水账（含 Alpha 各版本详细变更、设计决策与坑）已归档到 [docs/archive/HANDOFF-2026-12-19.md](archive/HANDOFF-2026-12-19.md)；本文只放「现在是什么状态、怎么维护、接下来做什么」。
 
+> 追加（2027-01-02 15:25，本分支未发布）：**导入素材箱提速 + 去导入后 UI 停顿**。`MainWindow.ImportFilesAsync` 改为最多 4 个后台 worker 并行探测（每批探测完回 UI 落表，工程切换则丢弃），所有导入入口改 async 链；`AssetRow` 缩略图抽取串行 + ffmpeg `BelowNormal`；`EnsureWaveformsAsync` 把波形构建整体丢进 `Task.Run`（原先 `Process.Start` 在 UI 线程，每次卡 41–51ms）。同一 `UiWatch` 口径下 4 个本地 4K60 文件入箱：基线 choose 948/971ms、导入期最大间隔 80/142ms；修复后 302–335ms、导入期 21–23ms、导入后 25–27ms（无 >40ms 长停顿）。构建 0 警告，测试 127/127。证据 `.out\evidence\playback-engine\nle-perf-2027-01-02\import\`；细节 `docs\PLAYBACK-ENGINE-PLAN.md` §34。未改导出、未重新打包发布。
+
 > 追加（2027-01-02 15:12，本分支未发布）：**4K 级多层播放修复**。`PlaybackSession` 改为每视频层一条解码线程（旧单线程 `DecodeLoop` 被同步 `ReadFrame` 串行卡死），加同源同时间映射帧镜像共享（`DecodeGroupKey` 相同者只解一路，follower 借用 leader 帧）。实测（Release 0 警告、测试 127/127、夹具 A1 有真实音轨 `audio=mix underrun=0`）：5 层 60s `sceneBlits=3886 presented=18060 dropped/superseded=0/0 stalls=1 maxGap=33.1ms`，`lagUs` −6.5～−8.2ms 无漂移；目标 2 层（3440×1440@60 main + 1080p60 PiP）首帧 133–204ms、60s `sceneBlits=3601 dropped 0`；用户成片 2580×1080@60 60s 同样 0 丢帧。证据 `.out\evidence\playback-engine\nle-perf-2027-01-02\`，细节 `docs\PLAYBACK-ENGINE-PLAN.md` §33；夹具/测量脚本在 `.tmp\nle-perf\`（不入库）。
 
 > 追加（2027-01-01 23:55）：已发布测试版 **`Alpha_v0.9.4`**（tag/Release），含 Alpha_v0.9.3 之后 5 个提交：旋转元数据、WriteableBitmap 呈现回退、预热会话/热起播、30 s 空闲释放+波形让路、兼容矩阵。构建 0 警告、测试 127/127；冷启动 1829/1445/1514 ms、WS 204.7 MB；见下方 `Alpha_v0.9.4` 条。`Alpha_v0.9.3` 包仍为旧提交 fb4e203。

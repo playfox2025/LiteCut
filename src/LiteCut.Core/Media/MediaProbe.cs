@@ -179,7 +179,7 @@ public sealed class MediaProbe
         var args = kind == MediaKind.Image
             ? $"-hide_banner -nostdin -i {Quote(path)} -frames:v 1 -vf \"scale={maxWidth}:-1\" -f image2pipe -vcodec mjpeg pipe:1"
             : $"-hide_banner -nostdin -ss 0.5 -i {Quote(path)} -frames:v 1 -vf \"scale={maxWidth}:-1\" -f image2pipe -vcodec mjpeg pipe:1";
-        return RunBinary(_ffmpegPath, args, TimeSpan.FromSeconds(25));
+        return RunBinary(_ffmpegPath, args, TimeSpan.FromSeconds(25), belowNormal: true);
     }
 
     private static string LineContaining(string text, string token)
@@ -203,7 +203,7 @@ public sealed class MediaProbe
         }
     }
 
-    private static byte[]? RunBinary(string exe, string args, TimeSpan timeout)
+    private static byte[]? RunBinary(string exe, string args, TimeSpan timeout, bool belowNormal = false)
     {
         try
         {
@@ -218,6 +218,10 @@ public sealed class MediaProbe
                 }
             };
             p.Start();
+            if (belowNormal)
+            {
+                try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+            }
             using var ms = new MemoryStream();
             var copy = p.StandardOutput.BaseStream.CopyToAsync(ms);
             var err = p.StandardError.ReadToEndAsync();
