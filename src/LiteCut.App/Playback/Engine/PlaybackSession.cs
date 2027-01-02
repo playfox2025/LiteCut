@@ -587,21 +587,55 @@ public sealed class PlaybackSession : IDisposable
     private void ApplySeek()
     {
         long target;
+        lock (_gate)
+        {
+            _appliedSeekGen = _seekGen;
+            target = _seekTargetUs;
+            _seekDroppedFrames = 0;
+            _seekFirstDropPtsUs = -1;
+            _seekDecodeStartTicks = 0;
+            _seekDropMs = 0;
+        }
+        if (DiagOn) Diag("ps-seek", ("target", target));
+        StartLayerRebind(target, pendingSeek: true);
+    }
+
+    /// <summary>
+    /// 停掉旧层的 worker、按目标位置重建图层并启动新 worker。用于两类场景：
+    ///  · pendingSeek=true：用户/控制器发起的 seek（不变量：_appliedSeekGen 已更新）；
+    ///  · pendingSeek=false：顺序播放跨过剪辑边界（时间线进入下一段或进入空隙），时钟先暂停，
+    ///    等新层的预缓冲完成后由 Step 的 Buffering 分支从目标位置重新启动时钟。
+    /// 重活（join worker、打开解码器）只在 tick 线程执行；_sceneEmitGate 只在改状态/清帧期间持有，
+    /// join 前必须先释放，否则阻塞在 EmitScene 的旧 worker 无法退出。
+    /// </summary>
+    private void StartLayerRebind(long target, bool pendingSeek)
+    {
         List<Layer> toJoin;
         lock (_sceneEmitGate)
         {
             lock (_gate)
             {
-                _appliedSeekGen = _seekGen;
                 _seeking = true;
-                target = _seekTargetUs;
                 _stateInt = (int)EngineSessionState.Buffering;
                 _bufferTargetUs = target;
-                _playStartTicks = _seekStartTicks;
                 _seekDroppedFrames = 0;
                 _seekFirstDropPtsUs = -1;
                 _seekDecodeStartTicks = 0;
                 _seekDropMs = 0;
+                if (pendingSeek)
+                {
+                    _playStartTicks = _seekStartTicks;
+                }
+                else
+                {
+                    // 跨剪辑边界的缓冲重试：不计入用户 seek 延迟样本，但重新计时 Buffering 看门狗。
+                    _playStartTicks = Stopwatch.GetTimestamp();
+                    _seekStartTicks = _playStartTicks;
+                    BufferReadyMs = null;
+                    _seekLatencyPending = false;
+                    _seekPreviewPending = false;
+                    _lastPresentedTicks = 0;
+                }
                 toJoin = new List<Layer>();
                 // 先放掉队列与当前帧持有的解码缓冲：各层 worker 可能正卡在 ReadSample 等空闲输出缓冲。
                 // 释放后才能 join 到正在 ReadFrame 的 worker；_sceneEmitGate 保证此刻没有预览上屏在引用 Shown。
@@ -617,7 +651,6 @@ public sealed class PlaybackSession : IDisposable
                 }
             }
         }
-        if (DiagOn) Diag("ps-seek", ("target", target));
         _clock.Pause();
         // 所有旧 worker 已同时收到 Stop；先全部叫醒，再逐个 join（没有 worker 的图层无需 join）。
         foreach (var l in toJoin) { try { l.Wake?.Set(); } catch { } }
@@ -654,6 +687,44 @@ public sealed class PlaybackSession : IDisposable
             try { l.Worker?.Start(); }
             catch (Exception ex) { LastError = ex.ToString(); }
         }
+    }
+
+    /// <summary>
+    /// 时间线上可见的视频剪辑与当前图层表是否一致。顺序播放越过剪辑 EndUs（或进入空隙 / 空隙结束进入下一段）后，
+    /// 原来的图层只对应已经结束的旧剪辑，必须按当前时间点重建；否则 EmitScene 找不到新剪辑的帧，画面会一直停住/黑屏。
+    /// </summary>
+    private bool LayersCoverTimeline(long timelineUs)
+    {
+        lock (_gate)
+        {
+            int active = 0;
+            foreach (var track in _snapshot.VideoTracks)
+            {
+                var clip = PlaybackSnapshot.ClipAt(track, timelineUs);
+                if (!IsUsableVideo(clip)) continue;
+                active++;
+                bool found = false;
+                for (int i = 0; i < _layers.Count; i++)
+                {
+                    var l = _layers[i];
+                    if (l.Track.TrackId == track.TrackId && l.Clip.ClipId == clip!.ClipId)
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) return false;
+            }
+            return _layers.Count == active;
+        }
+    }
+
+    private void RebindAtBoundary(long timelineUs)
+    {
+        long target = timelineUs - _snapshot.FromUs;
+        if (target < 0) target = 0;
+        if (DiagOn) Diag("ps-boundary", ("tl", timelineUs), ("target", target));
+        StartLayerRebind(target, pendingSeek: false);
     }
 
     private static bool IsUsableVideo(PlaybackClip? clip) =>
@@ -868,7 +939,15 @@ public sealed class PlaybackSession : IDisposable
     {
         // 与各层解码线程的“关键帧预览上屏”串行：否则预览事件可能正在读 layer.Shown，
         // 而 tick 线程消费队列时替换/释放了旧 Shown。
-        lock (_sceneEmitGate) TickAtCore(nowUs);
+        long timelineUs = _snapshot.FromUs + nowUs;
+        bool boundary;
+        lock (_sceneEmitGate)
+        {
+            boundary = !LayersCoverTimeline(timelineUs);
+            if (!boundary) TickAtCore(nowUs);
+        }
+        // join 旧 worker 必须在释放 _sceneEmitGate 之后进行（worker 的预览上屏也要拿这把锁）。
+        if (boundary) RebindAtBoundary(timelineUs);
     }
 
     private void TickAtCore(long nowUs)
